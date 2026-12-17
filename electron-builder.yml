@@ -1,0 +1,84 @@
+appId: com.meelcode.tunnel-share
+productName: Tunnel Share
+copyright: Copyright © 2026 MeelCode
+electronVersion: 44.12.2
+electronDist: node_modules/electron/dist
+executableName: tunnel-share-gui
+artifactName: Tunnel-Share-${version}-${arch}.${ext}
+asar: true
+npmRebuild: false
+directories:
+  output: dist
+  buildResources: packaging
+files:
+  - gui/**/*
+  - src/**/*
+  - bin/**/*
+  - package.json
+  - "!node_modules/electron{,/**}"
+  - "!node_modules/@electron{,/**}"
+  - "!node_modules/@electron-internal{,/**}"
+  - "!node_modules/debug{,/**}"
+  - "!node_modules/env-paths{,/**}"
+  - "!node_modules/graceful-fs{,/**}"
+  - "!node_modules/ms{,/**}"
+  - "!node_modules/progress{,/**}"
+  - "!node_modules/semver{,/**}"
+  - "!node_modules/sumchecker{,/**}"
+  - "!test{,/**}"
+  - "!.github{,/**}"
+  - "!coverage{,/**}"
+  - "!dist{,/**}"
+  - "!packaging{,/**}"
+  - "!scripts{,/**}"
+  - "!screenshots{,/**}"
+  - "!install.sh"
+  - "!*.md"
+  - "!**/*.log"
+  - "!**/*.tmp"
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Network;FileTransfer
+  synopsis: Send and receive local files through a temporary tunnel over Tor
+  description: Send and receive local files through a temporary Cloudflare tunnel over Tor.
+  maintainer: MeelCode <contact@meelcode.com>
+  vendor: MeelCode
+  executableName: tunnel-share-gui
+  icon: packaging/icons
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: Tunnel Share
+      Comment: Send a file with a one-time link through Tor
+      Categories: Network;FileTransfer;
+      StartupWMClass: tunnel-share-gui
+      Terminal: "false"
+extraResources:
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+deb:
+  packageName: tunnel-share
+  packageCategory: net
+  priority: optional
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    - libasound2
+    - tor
+  recommends:
+    - libappindicator3-1
+    - bubblewrap
+appImage:
+  artifactName: Tunnel-Share-${version}-${arch}.${ext}

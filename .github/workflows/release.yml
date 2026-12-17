@@ -1,0 +1,105 @@
+name: Release
+
+# Release rule
+# ------------
+# A release is built from a version tag (v<package.json version>) and contains only:
+#   - Tunnel-Share-<version>-x86_64.AppImage
+#   - Tunnel-Share-<version>-amd64.deb
+#   - SHA256SUMS (and optional SHA256SUMS.asc when a GPG key is configured)
+#
+# Man pages, shell completions, Flatpak, AUR, RPM/dnf and other packaging are
+# intentionally not part of this release pipeline. They may be added later.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check release tag matches package version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+
+      - name: Download Electron binary
+        run: node node_modules/electron/install.js
+
+      - name: Build AppImage and .deb
+        run: npm run dist:linux
+
+      - name: Write checksums
+        run: |
+          cd dist
+          shopt -s nullglob
+          files=(*.AppImage *.deb)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::electron-builder produced no AppImage or deb"
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Check for GPG key
+        id: gpg
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$GPG_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import GPG key
+        if: steps.gpg.outputs.enabled == 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Sign checksums
+        if: steps.gpg.outputs.enabled == 'true'
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          if [ -n "${GPG_PASSPHRASE:-}" ]; then
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --armor --detach-sign --output dist/SHA256SUMS.asc dist/SHA256SUMS
+          else
+            gpg --batch --yes --armor --detach-sign --output dist/SHA256SUMS.asc dist/SHA256SUMS
+          fi
+
+      - name: Remove GPG key
+        if: always() && steps.gpg.outputs.enabled == 'true'
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          gpgconf --kill all || true
+          rm -rf "$GNUPGHOME"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Tunnel Share ${{ github.ref_name }}
+          files: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/SHA256SUMS
+            dist/SHA256SUMS.asc
+          fail_on_unmatched_files: false

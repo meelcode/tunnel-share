@@ -1,0 +1,33 @@
+# Third-party notices
+
+Tunnel Share is MIT-licensed. It uses or downloads these components:
+
+| Component | License | Use |
+| --- | --- | --- |
+| Electron | MIT | Desktop runtime |
+| Node.js | MIT | CLI runtime and build tooling |
+| Tor / Tor Expert Bundle | BSD-3-Clause | Anonymity network |
+| cloudflared | Apache-2.0 | Quick Tunnel client |
+| Picocrypt CLI | GPL-3.0 | Optional file encryption and decryption |
+| undici | MIT | HTTP client |
+| uqr | MIT | QR code rendering |
+| @inquirer/input, @inquirer/select | MIT | CLI prompts |
+
+Runtime npm bundles also include these transitive packages of the libraries
+above: `@inquirer/ansi`, `@inquirer/core`, `@inquirer/figures`,
+`@inquirer/type`, `cli-width`, `fast-string-truncated-width`,
+`fast-string-width`, `fast-wrap-ansi`, `mute-stream`, `signal-exit`,
+`undici-types`, and `@types/node`. Electron and Chromium license texts are
+included in the packaged binaries as `LICENSE.electron.txt` and
+`LICENSES.chromium.html`.
+
+The bundled Tor Expert Bundle, cloudflared, and Picocrypt are downloaded from
+their upstream projects and verified against pinned SHA-256 values. They are
+separate executables, not linked into Tunnel Share. On architectures without a
+pinned Tor bundle, the installer may use a distribution Tor package instead;
+that package is not covered by the bundle hash. Licenses and source are
+available from the upstream projects.
+
+Cloudflare Quick Tunnel is an unofficial, best-effort service. Use is subject
+to Cloudflare's terms. Tor is a trademark of the Tor Project. Picocrypt is a
+project of its respective authors.

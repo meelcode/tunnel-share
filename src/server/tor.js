@@ -1,0 +1,150 @@
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+const STALL_TIMEOUT_MS = 30_000
+const DIRECT_BOOTSTRAP_TIMEOUT_MS = 180_000
+const BRIDGE_BOOTSTRAP_TIMEOUT_MS = 300_000
+const BOOTSTRAP = /Bootstrapped (\d+)%/g
+
+export async function startTor({
+  binary,
+  runDirectory,
+  dataDirectory,
+  bridges = process.env.TUNNEL_SHARE_BRIDGES,
+  onProgress = () => {},
+  spawnProcess = spawn,
+  directTimeoutMs = DIRECT_BOOTSTRAP_TIMEOUT_MS,
+  bridgeTimeoutMs = BRIDGE_BOOTSTRAP_TIMEOUT_MS,
+  stallTimeoutMs = STALL_TIMEOUT_MS,
+  signal,
+} = {}) {
+  await mkdir(dataDirectory, { recursive: true, mode: 0o700 })
+  const socketPath = join(runDirectory, 'tor.sock')
+  const marker = join(dataDirectory, 'tunnel-share-uses-bridges')
+  const bridgeConfig = await loadBridges(binary, bridges)
+  let directory = dataDirectory
+  const launch = async (useBridges, timeoutMs) => {
+    const options = {
+      binary, runDirectory, socketPath, spawnProcess, timeoutMs, signal,
+      stallTimeoutMs: useBridges ? timeoutMs : stallTimeoutMs,
+      bridgeConfig: useBridges ? bridgeConfig : null,
+      onProgress: (percent) => onProgress({ percent, bridges: useBridges }),
+    }
+    try {
+      return await launchTor({ ...options, dataDirectory: directory })
+    } catch (error) {
+      if (error.code !== 'TOR_DATA_LOCKED') throw error
+      directory = join(runDirectory, 'tor-data')
+      await mkdir(directory, { mode: 0o700 })
+      return launchTor({ ...options, dataDirectory: directory })
+    }
+  }
+
+  if (bridgeConfig && existsSync(marker)) return { ...await launch(true, bridgeTimeoutMs), socketPath, bridges: true }
+  try {
+    return { ...await launch(false, directTimeoutMs), socketPath, bridges: false }
+  } catch (error) {
+    if (!bridgeConfig || error.code === 'TOR_CANCELLED') throw error
+    const tor = await launch(true, bridgeTimeoutMs)
+    await writeFile(marker, '')
+    return { ...tor, socketPath, bridges: true }
+  }
+}
+
+export async function loadBridges(binary, override) {
+  const transports = join(dirname(binary), 'pluggable_transports')
+  const config = await readFile(join(transports, 'pt_config.json'), 'utf8').then(JSON.parse, () => null)
+  const lyrebird = join(transports, 'lyrebird')
+  if (!config || !existsSync(lyrebird)) return override ? { plugins: [], lines: splitBridges(override) } : null
+
+  const plugins = ['lyrebird', 'snowflake'].map((name) => config.pluggableTransports[name].replaceAll('${pt_path}', `${transports}/`))
+  const lines = override ? splitBridges(override) : [...config.bridges.snowflake, ...config.bridges.obfs4]
+  return { plugins, lines }
+}
+
+function splitBridges(value) {
+  return value.split(/\n|;/).map((line) => line.trim().replace(/^Bridge\s+/i, '')).filter(Boolean)
+}
+
+async function launchTor({ binary, runDirectory, dataDirectory, socketPath, spawnProcess, timeoutMs, stallTimeoutMs, bridgeConfig, onProgress, signal }) {
+  if (signal?.aborted) throw Object.assign(new Error('Connecting to Tor was cancelled.'), { code: 'TOR_CANCELLED' })
+  await rm(socketPath, { force: true })
+  const torrc = join(runDirectory, 'torrc')
+  await writeFile(torrc, [
+    `SocksPort unix:"${socketPath}" IsolateSOCKSAuth`,
+    `DataDirectory "${dataDirectory}"`,
+    'ClientOnly 1',
+    'SafeSocks 1',
+    'AvoidDiskWrites 1',
+    'Log notice stdout',
+    `__OwningControllerProcess ${process.pid}`,
+    ...(bridgeConfig ? ['UseBridges 1', ...bridgeConfig.plugins, ...bridgeConfig.lines.map((line) => `Bridge ${line}`)] : []),
+  ].join('\n'), { mode: 0o600 })
+
+  const libraries = dirname(binary)
+  const env = existsSync(join(libraries, 'libevent-2.1.so.7')) ? { ...process.env, LD_LIBRARY_PATH: libraries } : process.env
+
+  return new Promise((resolve, reject) => {
+    const child = spawnProcess(binary, ['-f', torrc, '--defaults-torrc', '/dev/null'], { stdio: ['ignore', 'pipe', 'ignore'], env })
+    const killOnExit = () => child.kill('SIGKILL')
+    process.once('exit', killOnExit)
+    const closed = new Promise((resolveClosed) => {
+      const finish = () => {
+        process.off('exit', killOnExit)
+        resolveClosed()
+      }
+      child.once('exit', finish)
+      child.once('close', finish)
+      child.once('error', finish)
+    })
+    const stop = async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+      const timer = setTimeout(() => child.kill('SIGKILL'), 5_000)
+      await closed
+      clearTimeout(timer)
+    }
+
+    let output = ''
+    let settled = false
+    let percent = -1
+    let progressedAt = Date.now()
+    const fail = async (message) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      clearInterval(watchdog)
+      signal?.removeEventListener('abort', onAbort)
+      await stop()
+      const error = new Error(message)
+      if (/another Tor process is running|Couldn't lock|lock file/i.test(output)) error.code = 'TOR_DATA_LOCKED'
+      if (signal?.aborted) error.code = 'TOR_CANCELLED'
+      reject(error)
+    }
+    const onAbort = () => fail('Connecting to Tor was cancelled.')
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const timeout = setTimeout(() => fail(`Tor could not connect within ${timeoutMs / 1_000} seconds.`), timeoutMs)
+    const watchdog = setInterval(() => {
+      if (Date.now() - progressedAt >= stallTimeoutMs) fail(`Tor stopped making progress at ${Math.max(percent, 0)}%.`)
+    }, Math.min(1_000, stallTimeoutMs))
+
+    child.on('error', (error) => fail(`Could not start Tor: ${error.message}`))
+    child.once('close', (code) => fail(`Tor exited with code ${code}.`))
+    child.stdout.on('data', (chunk) => {
+      output = `${output}${chunk}`.slice(-8_192)
+      const current = Math.max(0, ...[...output.matchAll(BOOTSTRAP)].map((match) => Number(match[1])))
+      if (current > percent) {
+        percent = current
+        progressedAt = Date.now()
+      }
+      onProgress(percent)
+      if (settled || percent < 100) return
+      settled = true
+      clearTimeout(timeout)
+      clearInterval(watchdog)
+      signal?.removeEventListener('abort', onAbort)
+      resolve({ stop, closed })
+    })
+  })
+}

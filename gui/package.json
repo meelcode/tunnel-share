@@ -1,0 +1,8 @@
+{
+  "name": "tunnel-share",
+  "productName": "Tunnel Share",
+  "desktopName": "tunnel-share.desktop",
+  "type": "module",
+  "main": "main.js",
+  "private": true
+}

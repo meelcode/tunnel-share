@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+    <meta name="color-scheme" content="light dark">
+    <title>Tunnel Share</title>
+    <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="app.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="brandbar">
+      <img class="brand-logo logo-light" src="/logo-light.svg" alt="Tunnel Share">
+      <img class="brand-logo logo-dark" src="/logo-dark.svg" alt="Tunnel Share">
+    </header>
+
+    <section class="screen" data-screen="pick">
+      <h1 class="title">Send a file</h1>
+      <p class="meta">One-time link. Your connection goes through Tor; no accounts, no server uploads. Metadata is stripped from supported photos and audio before sending.</p>
+      <div class="drop" id="drop">
+        <img class="drop-mascot" src="/icon.svg" alt="">
+        <p class="drop-title">Drop a file here</p>
+        <p class="drop-or">or</p>
+        <button class="button quiet" id="choose" type="button">Choose file</button>
+      </div>
+      <p class="pick-actions"><button class="link-button" id="open-receive" type="button">Receive a file instead</button></p>
+      <p class="notice" id="isolation-warning" role="status" hidden>
+        <span id="isolation-text"></span>
+        <button class="link-button" id="open-system" type="button">How to fix</button>
+      </p>
+      <p class="error" id="pick-error" hidden></p>
+    </section>
+
+    <section class="screen" data-screen="system" hidden>
+      <h1 class="title">Sharing is unavailable</h1>
+      <p class="meta" id="system-text"></p>
+      <p class="note" id="system-note"></p>
+      <pre class="code" id="system-command"></pre>
+      <div class="actions">
+        <button class="button block" id="check-system" type="button">Check again</button>
+        <button class="button quiet block" id="copy-system" type="button" hidden>Copy command</button>
+        <button class="button quiet block" id="close-system" type="button">Back</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="receive" hidden>
+      <h1 class="title" id="receive-title">Receive a file</h1>
+      <p class="meta">Paste the one-time link. The download goes through Tor, so Cloudflare sees a Tor exit instead of your IP. A password is requested only if the file is encrypted.</p>
+      <div class="receive-form">
+        <label class="field-label" for="receive-url">Share link</label>
+        <input class="input" id="receive-url" type="url" placeholder="https://…trycloudflare.com/share/…" autocomplete="off" spellcheck="false">
+        <div class="receive-password" id="receive-password-fields" hidden>
+          <p class="row-hint" id="receive-password-note"></p>
+          <label class="field-label" for="receive-password">Password</label>
+          <div class="password-field">
+            <input class="input" id="receive-password" type="password" placeholder="Picocrypt password" aria-label="Picocrypt password" autocomplete="current-password">
+            <button class="link-button" id="show-receive-password" type="button" aria-pressed="false">Show</button>
+          </div>
+        </div>
+        <p class="error" id="receive-error" hidden></p>
+      </div>
+      <div class="actions">
+        <button class="button block" id="start-receive" type="button">Receive</button>
+        <button class="button quiet block" id="back-receive" type="button">Back</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="receiving" hidden>
+      <h1 class="title" id="receiving-title">Checking the link</h1>
+      <ol class="steps">
+        <li data-receive-step="tor"><span class="step-icon"></span><span>Connecting to Tor</span><span class="step-detail"></span></li>
+        <li data-receive-step="metadata"><span class="step-icon"></span><span>Checking the link</span><span class="step-detail"></span></li>
+        <li data-receive-step="tools"><span class="step-icon"></span><span>Getting ready</span><span class="step-detail"></span></li>
+        <li data-receive-step="download"><span class="step-icon"></span><span>Downloading the file</span><span class="step-detail"></span></li>
+        <li data-receive-step="decrypt"><span class="step-icon"></span><span>Decrypting</span><span class="step-detail"></span></li>
+        <li data-receive-step="save"><span class="step-icon"></span><span>Saving</span><span class="step-detail"></span></li>
+      </ol>
+      <div class="progress transfer receive-transfer" id="receive-progress" hidden><span id="receive-bar"></span></div>
+      <p class="meta" id="receive-stats" role="status" aria-live="polite">Starting…</p>
+      <div class="actions">
+        <button class="button quiet block" id="cancel-receive" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="options" hidden>
+      <h1 class="title" id="file-name"></h1>
+      <p class="meta"><span id="file-size"></span><span class="dot">·</span><button class="link-button" id="change" type="button">Change file</button></p>
+      <p class="meta" id="file-estimate"></p>
+      <p class="meta">Metadata is removed from JPEG, PNG, WebP, GIF and MP3 before sharing.</p>
+      <hr class="rule">
+
+      <label class="row">
+        <span>
+          <span class="row-title">Protect with a password</span>
+          <span class="row-hint">Encrypted before it leaves this computer.</span>
+        </span>
+        <input class="switch" id="encrypt" type="checkbox">
+      </label>
+      <div class="password" id="password-fields" hidden>
+        <input class="input" id="password" type="password" placeholder="Password" aria-label="Password" autocomplete="new-password">
+        <input class="input" id="confirm" type="password" placeholder="Repeat password" aria-label="Repeat password" autocomplete="new-password">
+        <div class="password-tools">
+          <button class="button quiet small" id="generate-password" type="button">Generate</button>
+          <button class="link-button" id="show-password" type="button" aria-pressed="false">Show</button>
+          <button class="button quiet small" id="copy-password" type="button" hidden>Copy</button>
+        </div>
+        <label class="check"><input id="delete-original" type="checkbox"><span>Delete the original after encrypting</span></label>
+      </div>
+
+      <p class="row-title lifetime">Link works for</p>
+      <div class="segmented" role="radiogroup" aria-label="Link lifetime">
+        <label><input type="radio" name="ttl" value="5" checked><span>5 min</span></label>
+        <label><input type="radio" name="ttl" value="15"><span>15 min</span></label>
+        <label><input type="radio" name="ttl" value="30"><span>30 min</span></label>
+        <label><input type="radio" name="ttl" value="60"><span>1 hour</span></label>
+      </div>
+
+      <div class="actions">
+        <p class="error" id="options-error" hidden></p>
+        <button class="button block" id="create" type="button">Create link</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="working" hidden>
+      <h1 class="title">Creating your link</h1>
+      <ol class="steps">
+        <li data-step="tor"><span class="step-icon"></span><span>Connecting to Tor</span><span class="step-detail"></span></li>
+        <li data-step="tools"><span class="step-icon"></span><span>Getting ready</span><span class="step-detail"></span></li>
+        <li data-step="encrypt"><span class="step-icon"></span><span>Encrypting the file</span><span class="step-detail"></span></li>
+        <li data-step="connect"><span class="step-icon"></span><span>Creating the link</span><span class="step-detail"></span></li>
+      </ol>
+      <div class="actions">
+        <button class="button quiet block" id="cancel-share" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="ready" hidden>
+      <h1 class="title">Send this link</h1>
+      <p class="meta"><span>Works once</span><span class="dot">·</span><span id="countdown"></span></p>
+      <div class="field link-field">
+        <input id="link" type="text" readonly aria-label="Share link">
+        <button class="button small" id="copy" type="button"><span data-icon="copy"></span><span>Copy</span></button>
+      </div>
+      <div class="qr" id="qr"></div>
+      <p class="note" id="password-note" hidden><span data-icon="lock"></span><span>The recipient will need the password. Tell it to them another way, for example by phone.</span></p>
+      <div class="actions">
+        <button class="button quiet block" id="stop" type="button">Stop sharing</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="sending" hidden>
+      <h1 class="title" id="sending-name"></h1>
+      <div class="progress transfer"><span id="bar"></span></div>
+      <p class="meta" id="sending-stats">Starting…</p>
+      <div class="actions">
+        <button class="button quiet block" id="cancel" type="button">Stop</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="done" hidden>
+      <span class="result-icon" id="done-icon"></span>
+      <h1 class="title" id="done-title"></h1>
+      <p class="meta" id="done-text"></p>
+      <p class="meta done-path" id="done-path" hidden></p>
+      <div class="actions">
+        <button class="button block" id="again" type="button">Send another file</button>
+      </div>
+    </section>
+  </body>
+</html>
