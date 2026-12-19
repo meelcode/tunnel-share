@@ -193,8 +193,10 @@ function applyDiagnostics(info) {
     ? info.hint ?? 'Sharing needs bubblewrap and unprivileged user namespaces.'
     : 'Sharing is available.'
   $('#system-note').textContent = blocked ? 'Receiving works even when sharing is unavailable.' : ''
-  const command = blocked && info.appArmorRestricted
-    ? 'sudo apt install bubblewrap apparmor-profiles\nsudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap\nsudo apparmor_parser -Q /etc/apparmor.d/bwrap\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\nsudo systemctl reload apparmor'
+  const command = blocked
+    ? info.command || (info.appArmorRestricted
+        ? 'sudo apt install bubblewrap apparmor-profiles\nsudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap\nsudo apparmor_parser -Q /etc/apparmor.d/bwrap\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\nsudo systemctl reload apparmor'
+        : '')
     : ''
   $('#system-command').textContent = command
   $('#system-command').hidden = !command
@@ -343,7 +345,17 @@ document.addEventListener('drop', (event) => {
   event.preventDefault()
   drop.classList.remove('over')
   const dropped = event.dataTransfer.files[0]
-  if (dropped && ['pick', 'options'].includes(current())) select(api.inspect(api.pathForFile(dropped)))
+  if (!dropped || !['pick', 'options'].includes(current())) return
+  let droppedPath = ''
+  try {
+    droppedPath = api.pathForFile(dropped)
+  } catch {}
+  if (!droppedPath) {
+    show('pick')
+    showError('#pick-error', 'Drop a file from File Explorer to send it.')
+    return
+  }
+  select(api.inspect(droppedPath))
 })
 
 $('#choose').addEventListener('click', () => select(api.chooseFile()))

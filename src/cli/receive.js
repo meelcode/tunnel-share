@@ -1,6 +1,7 @@
 import input from '@inquirer/input'
 import { useTor } from '../core/tor-session.js'
 import { formatBytes } from '../lib/format-bytes.js'
+import { isWindows } from '../lib/platform.js'
 import { decryptWithPicocrypt } from '../lib/picocrypt.js'
 import { downloadVolume, publishReceivedFile, recoverReceiveWorkspaces, removeReceiveWorkspace } from '../lib/receive-file.js'
 import { parseReceiveTarget } from '../lib/share-url.js'
@@ -64,7 +65,8 @@ export async function receiveFile(value, {
       const preserved = await publish(received.volumePath, received.name, received.downloadDirectory)
       await cleanupWorkspace(received.workspace, removeWorkspace, log)
       log(`\nEncrypted file kept: ${preserved}`)
-      log(`Decrypt it later with: tunnel-share decrypt '${preserved.replaceAll("'", "'\\''")}'`)
+      const commandPath = isWindows() ? `"${preserved}"` : `'${preserved.replaceAll("'", "'\\''")}'`
+      log(`Decrypt it later with: tunnel-share decrypt ${commandPath}`)
     } catch {
       log(`\nEncrypted file remains in: ${received.workspace}`)
     }

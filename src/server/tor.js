@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import { executableName, isWindows } from '../lib/platform.js'
+import { killChildTree } from '../lib/process-tree.js'
 
 const STALL_TIMEOUT_MS = 30_000
 const DIRECT_BOOTSTRAP_TIMEOUT_MS = 180_000
@@ -19,15 +22,21 @@ export async function startTor({
   bridgeTimeoutMs = BRIDGE_BOOTSTRAP_TIMEOUT_MS,
   stallTimeoutMs = STALL_TIMEOUT_MS,
   signal,
+  platform = process.platform,
+  getFreePort = findFreePort,
 } = {}) {
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 })
-  const socketPath = join(runDirectory, 'tor.sock')
+  const windows = isWindows(platform)
+  const endpoint = windows
+    ? { socksHost: '127.0.0.1', socksPort: await getFreePort() }
+    : { socketPath: join(runDirectory, 'tor.sock') }
+  if (windows) await writeFile(join(runDirectory, 'empty.torrc'), '', { mode: 0o600 })
   const marker = join(dataDirectory, 'tunnel-share-uses-bridges')
-  const bridgeConfig = await loadBridges(binary, bridges)
+  const bridgeConfig = await loadBridges(binary, bridges, { platform })
   let directory = dataDirectory
   const launch = async (useBridges, timeoutMs) => {
     const options = {
-      binary, runDirectory, socketPath, spawnProcess, timeoutMs, signal,
+      binary, runDirectory, ...endpoint, platform, spawnProcess, timeoutMs, signal,
       stallTimeoutMs: useBridges ? timeoutMs : stallTimeoutMs,
       bridgeConfig: useBridges ? bridgeConfig : null,
       onProgress: (percent) => onProgress({ percent, bridges: useBridges }),
@@ -42,24 +51,27 @@ export async function startTor({
     }
   }
 
-  if (bridgeConfig && existsSync(marker)) return { ...await launch(true, bridgeTimeoutMs), socketPath, bridges: true }
+  if (bridgeConfig && existsSync(marker)) return { ...await launch(true, bridgeTimeoutMs), ...endpoint, bridges: true }
   try {
-    return { ...await launch(false, directTimeoutMs), socketPath, bridges: false }
+    return { ...await launch(false, directTimeoutMs), ...endpoint, bridges: false }
   } catch (error) {
     if (!bridgeConfig || error.code === 'TOR_CANCELLED') throw error
     const tor = await launch(true, bridgeTimeoutMs)
     await writeFile(marker, '')
-    return { ...tor, socketPath, bridges: true }
+    return { ...tor, ...endpoint, bridges: true }
   }
 }
 
-export async function loadBridges(binary, override) {
+export async function loadBridges(binary, override, { platform = process.platform } = {}) {
   const transports = join(dirname(binary), 'pluggable_transports')
   const config = await readFile(join(transports, 'pt_config.json'), 'utf8').then(JSON.parse, () => null)
-  const lyrebird = join(transports, 'lyrebird')
+  const lyrebird = join(transports, executableName('lyrebird', platform))
   if (!config || !existsSync(lyrebird)) return override ? { plugins: [], lines: splitBridges(override) } : null
 
-  const plugins = ['lyrebird', 'snowflake'].map((name) => config.pluggableTransports[name].replaceAll('${pt_path}', `${transports}/`))
+  // Tor's config wants forward slashes on Windows as well; the bundled
+  // pt_config.json already names lyrebird.exe there.
+  const pluginRoot = `${transports.replaceAll('\\', '/')}/`
+  const plugins = ['lyrebird', 'snowflake'].map((name) => config.pluggableTransports[name].replaceAll('${pt_path}', pluginRoot))
   const lines = override ? splitBridges(override) : [...config.bridges.snowflake, ...config.bridges.obfs4]
   return { plugins, lines }
 }
@@ -68,27 +80,37 @@ function splitBridges(value) {
   return value.split(/\n|;/).map((line) => line.trim().replace(/^Bridge\s+/i, '')).filter(Boolean)
 }
 
-async function launchTor({ binary, runDirectory, dataDirectory, socketPath, spawnProcess, timeoutMs, stallTimeoutMs, bridgeConfig, onProgress, signal }) {
+async function launchTor({ binary, runDirectory, dataDirectory, socketPath, socksHost, socksPort, platform = process.platform, spawnProcess, timeoutMs, stallTimeoutMs, bridgeConfig, onProgress, signal }) {
   if (signal?.aborted) throw Object.assign(new Error('Connecting to Tor was cancelled.'), { code: 'TOR_CANCELLED' })
-  await rm(socketPath, { force: true })
+  if (socketPath) await rm(socketPath, { force: true })
+  const windows = isWindows(platform)
+  const torrcPath = (value) => (windows ? value.replaceAll('\\', '/') : value)
   const torrc = join(runDirectory, 'torrc')
+  const geoip = join(dirname(binary), '..', 'data', 'geoip')
+  const geoip6 = join(dirname(binary), '..', 'data', 'geoip6')
   await writeFile(torrc, [
-    `SocksPort unix:"${socketPath}" IsolateSOCKSAuth`,
-    `DataDirectory "${dataDirectory}"`,
+    windows ? `SocksPort ${socksHost}:${socksPort} IsolateSOCKSAuth` : `SocksPort unix:"${socketPath}" IsolateSOCKSAuth`,
+    `DataDirectory "${torrcPath(dataDirectory)}"`,
+    ...(windows && existsSync(geoip) ? [`GeoIPFile "${torrcPath(geoip)}"`, `GeoIPv6File "${torrcPath(geoip6)}"`] : []),
     'ClientOnly 1',
     'SafeSocks 1',
     'AvoidDiskWrites 1',
     'Log notice stdout',
-    `__OwningControllerProcess ${process.pid}`,
+    ...(windows ? [] : [`__OwningControllerProcess ${process.pid}`]),
     ...(bridgeConfig ? ['UseBridges 1', ...bridgeConfig.plugins, ...bridgeConfig.lines.map((line) => `Bridge ${line}`)] : []),
   ].join('\n'), { mode: 0o600 })
 
   const libraries = dirname(binary)
-  const env = existsSync(join(libraries, 'libevent-2.1.so.7')) ? { ...process.env, LD_LIBRARY_PATH: libraries } : process.env
+  const env = !windows && existsSync(join(libraries, 'libevent-2.1.so.7')) ? { ...process.env, LD_LIBRARY_PATH: libraries } : process.env
+  const defaultsTorrc = windows ? join(runDirectory, 'empty.torrc') : '/dev/null'
 
   return new Promise((resolve, reject) => {
-    const child = spawnProcess(binary, ['-f', torrc, '--defaults-torrc', '/dev/null'], { stdio: ['ignore', 'pipe', 'ignore'], env })
-    const killOnExit = () => child.kill('SIGKILL')
+    const child = spawnProcess(binary, ['-f', torrc, '--defaults-torrc', defaultsTorrc], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env,
+      windowsHide: windows,
+    })
+    const killOnExit = () => (windows ? killChildTree(child, { platform }) : child.kill('SIGKILL'))
     process.once('exit', killOnExit)
     const closed = new Promise((resolveClosed) => {
       const finish = () => {
@@ -100,6 +122,11 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, spaw
       child.once('error', finish)
     })
     const stop = async () => {
+      if (windows) {
+        killChildTree(child, { platform })
+        await closed
+        return
+      }
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
       const timer = setTimeout(() => child.kill('SIGKILL'), 5_000)
       await closed
@@ -145,6 +172,18 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, spaw
       clearInterval(watchdog)
       signal?.removeEventListener('abort', onAbort)
       resolve({ stop, closed })
+    })
+  })
+}
+
+function findFreePort({ create = createServer } = {}) {
+  return new Promise((resolve, reject) => {
+    const server = create()
+    server.unref?.()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
     })
   })
 }

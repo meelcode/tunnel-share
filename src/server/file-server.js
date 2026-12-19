@@ -6,6 +6,7 @@ import { basename } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { hashFileHandle } from '../lib/hash-file.js'
+import { isWindows } from '../lib/platform.js'
 import { renderDownloadPage, renderUnavailablePage } from './download-page.js'
 
 const TRANSFER_IDLE_TIMEOUT_MS = 60_000
@@ -118,7 +119,7 @@ export async function startFileServer(filePath, {
     downloaded,
     drained,
     setDeadline: (timestamp) => { deadline = timestamp },
-    stop: () => stopPromise ??= closeServer(server, fileHandle).then(() => rm(socketPath, { force: true })),
+    stop: () => stopPromise ??= closeServer(server, fileHandle).then(() => (isWindows() ? undefined : rm(socketPath, { force: true }))),
   }
 }
 

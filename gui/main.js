@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { stopTor } from '../src/core/tor-session.js'
 import { diagnoseSandbox } from '../src/server/sandbox.js'
 import { DEFAULT_CONFIG, loadConfig } from '../src/lib/config.js'
+import { findCloudflaredBinary } from '../src/lib/cloudflared-install.js'
 import { recoverReceiveWorkspaces } from '../src/lib/receive-file.js'
 import { getAppHome } from '../src/lib/managed-binary.js'
 import { generatePassword } from '../src/lib/password.js'
@@ -33,6 +34,7 @@ for (const name of ['disable-background-networking', 'disable-component-update',
 app.commandLine.appendSwitch('proxy-server', 'socks5://127.0.0.1:9')
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND')
 app.setName('Tunnel Share')
+if (process.platform === 'win32') app.setAppUserModelId('com.meelcode.tunnel-share')
 const stateDirectory = join(getAppHome(), 'gui-state')
 mkdirSync(stateDirectory, { recursive: true, mode: 0o700 })
 app.setPath('userData', stateDirectory)
@@ -71,7 +73,9 @@ const controller = createController({
 
 app.whenReady().then(async () => {
   settings = await loadConfig()
-  recoverReceiveWorkspaces({ downloadDirectory: settings.downloadDirectory }).then((recovered) => {
+  const defaultDownloadDirectory = () => settings.downloadDirectory
+    ?? (process.platform === 'win32' ? app.getPath('downloads') : undefined)
+  recoverReceiveWorkspaces({ downloadDirectory: defaultDownloadDirectory() }).then((recovered) => {
     if (recovered.length === 0 || !settings.notifications || !Notification.isSupported()) return
     new Notification({
       title: 'Recovered files',
@@ -95,8 +99,11 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('inspect', (event, path) => controller.inspect(path))
   ipcMain.handle('share', (event, options) => controller.share(options))
-  ipcMain.handle('receive', (event, options) => controller.receive({ ...options, downloadDirectory: settings.downloadDirectory }))
-  ipcMain.handle('diagnostics', () => diagnoseSandbox())
+  ipcMain.handle('receive', (event, options) => controller.receive({ ...options, downloadDirectory: defaultDownloadDirectory() }))
+  ipcMain.handle('diagnostics', async () => {
+    const cloudflaredPath = process.platform === 'win32' ? await findCloudflaredBinary().catch(() => null) : undefined
+    return diagnoseSandbox({ cloudflaredPath })
+  })
   ipcMain.handle('stop', () => controller.stop())
   ipcMain.handle('copy', (event, text) => clipboard.writeText(text))
   ipcMain.handle('generate-password', () => generatePassword())
@@ -142,7 +149,7 @@ app.whenReady().then(async () => {
 
   try {
     tray = createTray({
-      iconPath: fileURLToPath(new URL('tray.png', import.meta.url)),
+      iconPath: fileURLToPath(new URL(process.platform === 'win32' ? 'tray.ico' : 'tray.png', import.meta.url)),
       onShow: showWindow,
       onQuit: () => {
         quitting = true
@@ -154,9 +161,9 @@ app.whenReady().then(async () => {
   } catch {}
 })
 
-app.on('second-instance', (event, commandLine) => {
+app.on('second-instance', (event, commandLine, workingDirectory) => {
   showWindow()
-  const path = initialFilePath({ argv: commandLine, appPath: app.getAppPath(), isPackaged: app.isPackaged })
+  const path = initialFilePath({ argv: commandLine, appPath: app.getAppPath(), isPackaged: app.isPackaged, cwd: workingDirectory })
   if (!path) return
   controller.inspect(path).then((file) => {
     if (window && !window.isDestroyed()) window.webContents.send('open-file', file)

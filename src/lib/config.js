@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { isWindows, roamingAppData } from './platform.js'
 
 export const DEFAULT_CONFIG = Object.freeze({
   ttlMinutes: 5,
@@ -8,9 +9,18 @@ export const DEFAULT_CONFIG = Object.freeze({
   notifications: true,
 })
 
-export function getConfigPath({ configHome = process.env.XDG_CONFIG_HOME, home = homedir() } = {}) {
-  const root = configHome && isAbsolute(configHome) ? configHome : join(home, '.config')
-  return join(root, 'tunnel-share', 'config.json')
+export function getConfigPath({
+  configHome = process.env.XDG_CONFIG_HOME,
+  appData = process.env.APPDATA,
+  home = homedir(),
+  platform = process.platform,
+} = {}) {
+  if (configHome && isAbsolute(configHome)) return join(configHome, 'tunnel-share', 'config.json')
+  if (isWindows(platform)) {
+    const root = appData && isAbsolute(appData) ? appData : roamingAppData({ home, platform })
+    return join(root, 'tunnel-share', 'config.json')
+  }
+  return join(home, '.config', 'tunnel-share', 'config.json')
 }
 
 export async function loadConfig({ path, ...options } = {}) {

@@ -15,12 +15,20 @@ import { formatBytes } from '../src/lib/format-bytes.js'
 import { decryptWithPicocrypt, encryptWithPicocrypt } from '../src/lib/picocrypt.js'
 import { downloadVolume, probeDownload, publishReceivedFile, removeReceiveWorkspace } from '../src/lib/receive-file.js'
 import { parseReceiveTarget } from '../src/lib/share-url.js'
+import { isWindows } from '../src/lib/platform.js'
 import { requireSandbox } from '../src/server/sandbox.js'
 
+const SANDBOX_ERROR = isWindows()
+  ? 'Sharing needs the Tunnel Share Windows Firewall rule that blocks cloudflared.exe from non-loopback connections. Reinstall Tunnel Share with the Windows installer (it creates the rule), then try again.'
+  : 'Sharing needs bubblewrap and unprivileged user namespaces to keep cloudflared off the open internet. On Ubuntu 24.04 AppArmor may block them; install bubblewrap, allow user namespaces for /usr/bin/bwrap, and try again.'
+const TOR_MISSING_ERROR = isWindows()
+  ? 'Tor is not installed. Reinstall Tunnel Share with the Windows installer.'
+  : 'Tor is not installed. Install the tor package from your distribution, or run the installer if using the source installer.'
+
 const ERRORS = [
-  [/cannot be isolated from the network/, 'Sharing needs bubblewrap and unprivileged user namespaces to keep cloudflared off the open internet. On Ubuntu 24.04 AppArmor may block them; install bubblewrap, allow user namespaces for /usr/bin/bwrap, and try again.'],
+  [/cannot be isolated from the network/, SANDBOX_ERROR],
   [/Network isolation for cloudflared failed/, 'cloudflared could not be isolated from the network, so sharing was stopped to prevent leaks.'],
-  [/Tor is not installed/, 'Tor is not installed. Install the tor package from your distribution, or run the installer if using the source installer.'],
+  [/Tor is not installed/, TOR_MISSING_ERROR],
   [/Tor could not connect|Tor exited|Could not start Tor/, 'Could not connect to the Tor network, even through bridges. Check your internet connection and try again.'],
   [/Tor could not reach|did not become reachable through Tor|could not reach Cloudflare through Tor|did not create a tunnel/, 'Cloudflare did not answer through Tor in time. Try again in a minute.'],
   [/downloaded file failed its SHA-256/, 'The received file failed its integrity check and was deleted. Ask the sender for a new link.'],

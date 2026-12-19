@@ -12,9 +12,9 @@ const REPLY_ERRORS = {
   8: 'address type not supported',
 }
 
-export function socksConnect({ socketPath, host, port, isolation = randomBytes(8).toString('hex'), signal, connectSocket = connect }) {
+export function socksConnect({ socketPath, socksHost, socksPort, host, port, isolation = randomBytes(8).toString('hex'), signal, connectSocket = connect }) {
   return new Promise((resolve, reject) => {
-    const socket = connectSocket(socketPath)
+    const socket = socketPath ? connectSocket(socketPath) : connectSocket(socksPort, socksHost)
     const user = Buffer.from(isolation)
     const target = Buffer.from(host)
     let stage = 'method'

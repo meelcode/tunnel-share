@@ -9,6 +9,7 @@ import { CancelledError } from './cancelled-error.js'
 import { formatBytes } from './format-bytes.js'
 import { hashFile } from './hash-file.js'
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
+import { isWindows } from './platform.js'
 
 const MAX_VOLUME_SIZE = 1024 ** 4
 const DOWNLOAD_IDLE_TIMEOUT_MS = 120_000
@@ -44,6 +45,8 @@ export async function downloadVolume(url, {
 
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
+  const onBreak = process.platform === 'win32' ? onSignal : null
+  if (onBreak) process.once('SIGBREAK', onBreak)
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
   if (externalSignal?.aborted) controller.abort(externalSignal.reason ?? new CancelledError('Download cancelled.'))
   try {
@@ -130,6 +133,7 @@ export async function downloadVolume(url, {
     clearTimeout(timeout)
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
+    if (onBreak) process.off('SIGBREAK', onBreak)
     externalSignal?.removeEventListener('abort', onExternalAbort)
   }
 }
@@ -247,7 +251,13 @@ async function readRecoveryMarker(path) {
 async function getDownloadDirectory({
   home = homedir(),
   configHome = process.env.XDG_CONFIG_HOME,
+  userProfile = process.env.USERPROFILE,
+  platform = process.platform,
 } = {}) {
+  if (isWindows(platform)) {
+    const profile = userProfile && isAbsolute(userProfile) ? userProfile : home
+    return join(profile, 'Downloads')
+  }
   const configRoot = configHome && isAbsolute(configHome) ? configHome : join(home, '.config')
   try {
     const config = await readFile(join(configRoot, 'user-dirs.dirs'), 'utf8')
@@ -303,6 +313,7 @@ function parseFileName(value, encryptedOnly) {
   name ??= value?.match(/filename="([^"]+)"/i)?.[1]
   name = basename((name ?? (encryptedOnly ? 'shared-file.pcv' : 'shared-file')).replaceAll('\\', '/'))
     .replaceAll(/[\p{Cc}\p{Cf}]/gu, '_')
+  if (isWindows()) name = sanitizeWindowsFileName(name)
   if (!name || name === '.' || name === '..') name = encryptedOnly ? 'shared-file.pcv' : 'shared-file'
 
   const lower = name.toLowerCase()
@@ -315,6 +326,13 @@ function parseFileName(value, encryptedOnly) {
     throw new Error('The shared file is not a Picocrypt .pcv volume.')
   }
   return name
+}
+
+function sanitizeWindowsFileName(name) {
+  let out = name.replaceAll(/[<>:"|?*]/g, '_').replaceAll(/[. ]+$/g, '')
+  if (!out) out = 'shared-file'
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i.test(out)) out = `_${out}`
+  return out
 }
 
 function downloadStatusError(status) {
@@ -338,7 +356,7 @@ async function moveWithoutReplacing(source, target) {
     await link(source, target)
     await unlink(source)
   } catch (error) {
-    if (!['EPERM', 'EOPNOTSUPP', 'EXDEV'].includes(error.code)) throw error
+    if (!['EPERM', 'EOPNOTSUPP', 'EXDEV', 'EACCES', 'ENOTSUP', 'EINVAL', 'ENOSYS'].includes(error.code)) throw error
     await copyFile(source, target, constants.COPYFILE_EXCL)
     await unlink(source)
   }

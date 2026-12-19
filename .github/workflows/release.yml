@@ -5,6 +5,8 @@ name: Release
 # A release is built from a version tag (v<package.json version>) and contains only:
 #   - Tunnel-Share-<version>-x86_64.AppImage
 #   - Tunnel-Share-<version>-amd64.deb
+#   - Tunnel-Share-Setup-<version>-x64.exe (Windows installer)
+#   - Tunnel-Share-<version>-x64-windows.zip (portable Windows build)
 #   - SHA256SUMS (and optional SHA256SUMS.asc when a GPG key is configured)
 #
 # Man pages, shell completions, Flatpak, AUR, RPM/dnf and other packaging are
@@ -30,6 +32,11 @@ jobs:
           node-version: '24'
           cache: npm
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packaging/windows/conpty-helper/go.mod
+          cache: false
+
       - run: npm ci
 
       - name: Check release tag matches package version
@@ -41,13 +48,16 @@ jobs:
       - name: Build AppImage and .deb
         run: npm run dist:linux
 
+      - name: Build Windows installer and portable zip
+        run: npm run dist:win
+
       - name: Write checksums
         run: |
           cd dist
           shopt -s nullglob
-          files=(*.AppImage *.deb)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::electron-builder produced no AppImage or deb"
+          files=(*.AppImage *.deb *.exe *.zip)
+          if [ "${#files[@]}" -lt 4 ]; then
+            echo "::error::expected Linux packages and Windows installer/zip in dist/"
             exit 1
           fi
           sha256sum "${files[@]}" > SHA256SUMS
@@ -100,6 +110,8 @@ jobs:
           files: |
             dist/*.AppImage
             dist/*.deb
+            dist/*.exe
+            dist/*.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.asc
           fail_on_unmatched_files: false

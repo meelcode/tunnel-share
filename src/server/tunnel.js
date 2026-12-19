@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { CancelledError } from '../lib/cancelled-error.js'
+import { isWindows } from '../lib/platform.js'
+import { killChildTree, killTree, killTreeOnExit } from '../lib/process-tree.js'
 import { registerQuickTunnel } from './quick-tunnel.js'
 import { NOT_ISOLATED_EXIT_CODE } from './sandbox.js'
 
@@ -36,6 +38,7 @@ export async function startTunnel({
   signal,
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Tunnel creation cancelled.')
+  await sandbox.verify?.(cloudflared)
   onStage('register')
   let registration
   for (let attempt = 1; attempt <= registerAttempts; attempt += 1) {
@@ -116,6 +119,7 @@ async function startEdge({
   await writeFile(configFile, JSON.stringify({
     originSocket,
     torSocket: tor.socketPath,
+    ...(tor.socksHost ? { torHost: tor.socksHost, torPort: tor.socksPort } : {}),
     edgeHost: edge.host,
     edgePort: edge.port,
     isolation: `edge-${registration.id}-${index + 1}`,
@@ -126,12 +130,19 @@ async function startEdge({
     drainTimeoutMs,
   }), { mode: 0o600 })
 
+  const windows = isWindows()
   const [command, args] = sandbox.wrap(runDirectory, process.execPath, [ENTRY, configFile])
   const child = spawnProcess(command, args, {
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['pipe', 'ignore', 'pipe'],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    windowsHide: windows,
   })
-  const killOnExit = () => child.kill('SIGKILL')
+  const killOnExit = windows
+    ? () => {
+        killTreeOnExit(pidFile)()
+        killChildTree(child)
+      }
+    : () => child.kill('SIGKILL')
   process.once('exit', killOnExit)
   const closed = new Promise((resolve) => {
     const finish = (value) => {
@@ -149,6 +160,23 @@ async function startEdge({
   }
   const stop = async ({ graceful = false } = {}) => {
     if (child.exitCode !== null || child.signalCode !== null) return
+    if (windows) {
+      const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''))
+      if (graceful && child.stdin && !child.stdin.destroyed) {
+        try {
+          child.stdin.write('drain\n')
+        } catch {}
+        const finished = await Promise.race([
+          closed.then(() => true),
+          delay(drainTimeoutMs + 45_000, false, { ref: false }),
+        ])
+        if (finished) return
+      }
+      if (pid > 0) killTree(pid, { platform: 'win32' })
+      else killChildTree(child, { platform: 'win32' })
+      await closed
+      return
+    }
     await signalChild(graceful ? 'SIGTERM' : 'SIGINT')
     const forced = setTimeout(() => child.kill('SIGKILL'), graceful ? drainTimeoutMs + 45_000 : 10_000)
     await closed

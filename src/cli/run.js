@@ -20,6 +20,7 @@ import { loadConfig } from '../lib/config.js'
 import { estimateTransfer } from '../lib/estimate.js'
 import { resolveFilePath, resolveSharedFile } from '../lib/file-path.js'
 import { formatBytes } from '../lib/format-bytes.js'
+import { isWindows } from '../lib/platform.js'
 import { detectSandbox, requireSandbox, sandboxHint } from '../server/sandbox.js'
 
 const OPTIONS = {
@@ -228,8 +229,8 @@ async function send(positionals, values, config, { password, quiet, json }) {
     onProgress: (bytes) => progress?.update(bytes),
   }))
   const onSignal = () => session.stop('signal')
-  process.once('SIGINT', onSignal)
-  process.once('SIGTERM', onSignal)
+  const stopSignals = isWindows() ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM']
+  for (const signal of stopSignals) process.once(signal, onSignal)
 
   try {
     if (json) {
@@ -276,8 +277,7 @@ async function send(positionals, values, config, { password, quiet, json }) {
     if (result.type === 'tor') throw new Error('The Tor connection closed unexpectedly.')
     if (result.type === 'tunnel') throw new Error(`The tunnel closed unexpectedly (exit code ${result.code ?? 'unknown'}).`)
   } finally {
-    process.off('SIGINT', onSignal)
-    process.off('SIGTERM', onSignal)
+    for (const signal of stopSignals) process.off(signal, onSignal)
     await session.stop()
   }
 }
@@ -306,16 +306,21 @@ function describeOutcome(result) {
 async function gui(rest) {
   if (rest.length > 1) throw new Error('Expected at most one file path.')
   const electron = await import('electron').then((module) => module.default, () => null)
-  if (!electron) throw new Error('The desktop app is not installed. Run ./install.sh again.')
+  if (!electron) throw new Error(isWindows() ? 'The desktop app is not installed. Reinstall Tunnel Share.' : 'The desktop app is not installed. Run ./install.sh again.')
 
   const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
-  const sandbox = spawnSync('unshare', ['--user', 'true'], { stdio: 'ignore' }).status === 0 ? [] : ['--no-sandbox']
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') delete env[key]
+  }
+  const windows = isWindows()
+  const sandbox = !windows && spawnSync('unshare', ['--user', 'true'], { stdio: 'ignore' }).status !== 0 ? ['--no-sandbox'] : []
+  const platformFlags = windows ? [] : ['--ozone-platform-hint=auto']
   const appPath = fileURLToPath(new URL('../../gui', import.meta.url))
-  const child = spawn(electron, [...sandbox, '--ozone-platform-hint=auto', appPath, ...rest.map((path) => resolveFilePath(path))], {
+  const child = spawn(electron, [...sandbox, ...platformFlags, appPath, ...rest.map((path) => resolveFilePath(path))], {
     detached: true,
     stdio: 'ignore',
     env,
+    windowsHide: windows,
   })
   await new Promise((resolve, reject) => {
     let settled = false
@@ -357,12 +362,11 @@ function assertInteractive() {
 
 async function exitOnSignal(task) {
   const exit = (signal) => process.exit(signal === 'SIGINT' ? 130 : 143)
-  process.once('SIGINT', exit)
-  process.once('SIGTERM', exit)
+  const signals = isWindows() ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM']
+  for (const signal of signals) process.once(signal, exit)
   try {
     return await task
   } finally {
-    process.off('SIGINT', exit)
-    process.off('SIGTERM', exit)
+    for (const signal of signals) process.off(signal, exit)
   }
 }

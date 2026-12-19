@@ -9,6 +9,8 @@ Tunnel Share is MIT-licensed. It uses or downloads these components:
 | Tor / Tor Expert Bundle | BSD-3-Clause | Anonymity network |
 | cloudflared | Apache-2.0 | Quick Tunnel client |
 | Picocrypt CLI | GPL-3.0 | Optional file encryption and decryption |
+| conpty-helper (Tunnel Share source) | MIT | Windows ConPTY adapter for Picocrypt password prompts |
+| Go runtime (inside conpty-helper.exe) | BSD-3-Clause | Compiled into the Windows password helper |
 | undici | MIT | HTTP client |
 | uqr | MIT | QR code rendering |
 | @inquirer/input, @inquirer/select | MIT | CLI prompts |
@@ -21,9 +23,12 @@ above: `@inquirer/ansi`, `@inquirer/core`, `@inquirer/figures`,
 included in the packaged binaries as `LICENSE.electron.txt` and
 `LICENSES.chromium.html`.
 
-The bundled Tor Expert Bundle, cloudflared, and Picocrypt are downloaded from
-their upstream projects and verified against pinned SHA-256 values. They are
-separate executables, not linked into Tunnel Share. On architectures without a
+The Windows installer bundles Windows builds of the Tor Expert Bundle,
+cloudflared and Picocrypt under `resources\`, together with
+`conpty-helper.exe` (built from `packaging/windows/conpty-helper`). The Tor
+Expert Bundle, cloudflared and Picocrypt are downloaded from their upstream
+projects and verified against pinned SHA-256 values. They are separate
+executables, not linked into Tunnel Share. On Linux architectures without a
 pinned Tor bundle, the installer may use a distribution Tor package instead;
 that package is not covered by the bundle hash. Licenses and source are
 available from the upstream projects.

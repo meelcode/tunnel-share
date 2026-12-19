@@ -1,6 +1,10 @@
 node_modules/
+.cache/
 coverage/
 dist/
 *.log
 *.AppImage
 *.deb
+*.exe
+*.msi
+*.blockmap

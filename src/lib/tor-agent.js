@@ -3,11 +3,11 @@ import { connect as connectTls } from 'node:tls'
 import { Agent, fetch } from 'undici'
 import { socksConnect } from './socks.js'
 
-export function createTorFetch({ socketPath, isolation = randomBytes(8).toString('hex'), connectSocks = socksConnect }) {
+export function createTorFetch({ socketPath, socksHost, socksPort, isolation = randomBytes(8).toString('hex'), connectSocks = socksConnect }) {
   const dispatcher = new Agent({
     connect: ({ hostname, port, protocol, servername }, callback) => {
       if (protocol !== 'https:') return callback(new Error('Only HTTPS is allowed through Tor.'), null)
-      connectSocks({ socketPath, host: hostname, port: Number(port) || 443, isolation }).then((socket) => {
+      connectSocks({ socketPath, socksHost, socksPort, host: hostname, port: Number(port) || 443, isolation }).then((socket) => {
         const secure = connectTls({ socket, servername: servername || hostname, ALPNProtocols: ['http/1.1'] })
         secure.once('secureConnect', () => callback(null, secure))
         secure.once('error', (error) => callback(error, null))

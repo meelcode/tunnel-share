@@ -2,8 +2,6 @@ appId: com.meelcode.tunnel-share
 productName: Tunnel Share
 copyright: Copyright © 2026 MeelCode
 electronVersion: 44.12.2
-electronDist: node_modules/electron/dist
-executableName: tunnel-share-gui
 artifactName: Tunnel-Share-${version}-${arch}.${ext}
 asar: true
 npmRebuild: false
@@ -36,6 +34,30 @@ files:
   - "!*.md"
   - "!**/*.log"
   - "!**/*.tmp"
+win:
+  icon: packaging/icon.ico
+  executableName: tunnel-share-gui
+  artifactName: Tunnel-Share-Setup-${version}-${arch}.${ext}
+  extraResources:
+    - from: .cache/windows/build-resources/bin
+      to: bin
+    - from: .cache/windows/build-resources/tor-bundle
+      to: tor-bundle
+  # The custom NSIS installer in packaging/windows/installer.nsi adds the
+  # cloudflared outbound block rule and is built by scripts/build-windows.mjs.
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: true
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Tunnel Share
+  license: LICENSE
+  deleteAppDataOnUninstall: false
 linux:
   target:
     - AppImage

@@ -11,7 +11,9 @@ const TOR_FLUSH_MS = 10_000
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'))
 
-if (Object.keys(networkInterfaces()).some((name) => name !== 'lo')) {
+const windows = process.platform === 'win32'
+
+if (!windows && Object.keys(networkInterfaces()).some((name) => name !== 'lo')) {
   console.error('Network isolation failed: the sandbox can see network interfaces other than loopback.')
   process.exit(NOT_ISOLATED_EXIT_CODE)
 }
@@ -35,7 +37,14 @@ const origin = await listen((client) => {
 const edge = await listen((client) => {
   track(client)
   client.pause()
-  socksConnect({ socketPath: config.torSocket, host: config.edgeHost, port: config.edgePort, isolation: config.isolation }).then((upstream) => {
+  socksConnect({
+    socketPath: config.torSocket,
+    socksHost: config.torHost,
+    socksPort: config.torPort,
+    host: config.edgeHost,
+    port: config.edgePort,
+    isolation: config.isolation,
+  }).then((upstream) => {
     track(upstream)
     client.pipe(upstream).pipe(client)
     upstream.resume()
@@ -57,7 +66,7 @@ const child = spawn(config.cloudflared, [
   '--credentials-file', config.credentialsFile,
   '--url', `http://127.0.0.1:${origin.address().port}`,
   'run', config.tunnelId,
-], { stdio: ['ignore', 'ignore', 'inherit'] })
+], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: windows })
 
 child.once('error', (error) => {
   console.error(`cloudflared could not be started: ${error.message}`)
@@ -79,7 +88,10 @@ process.once('SIGINT', () => {
   process.exit(130)
 })
 
-process.once('SIGTERM', async () => {
+let stopping = false
+const drainAndStop = async () => {
+  if (stopping) return
+  stopping = true
   const deadline = Date.now() + config.drainTimeoutMs
   await waitForFlush(new Set([edge.address().port]), { timeoutMs: config.drainTimeoutMs })
   while ([...sockets].some((socket) => socket.writableLength > 0) && Date.now() < deadline) await delay(250)
@@ -88,7 +100,22 @@ process.once('SIGTERM', async () => {
   const forced = setTimeout(() => child.kill('SIGKILL'), 30_000)
   await childExit
   clearTimeout(forced)
-})
+}
+
+process.once('SIGTERM', drainAndStop)
+
+if (windows) {
+  // Windows TerminateProcess cannot deliver SIGTERM; the parent sends a line on stdin instead.
+  let input = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    input += chunk
+    if (!input.includes('\n')) return
+    if (input.includes('drain')) drainAndStop()
+    input = ''
+  })
+  process.stdin.resume()
+}
 
 function listen(handler) {
   return new Promise((resolve, reject) => {

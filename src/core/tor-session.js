@@ -1,8 +1,9 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { ensureTor } from '../cli/ensure-tor.js'
 import { getAppHome } from '../lib/managed-binary.js'
+import { isWindows } from '../lib/platform.js'
 import { createTorFetch } from '../lib/tor-agent.js'
 import { startTor } from '../server/tor.js'
 
@@ -35,11 +36,38 @@ export async function stopTor() {
   await tor?.stop()
 }
 
-export async function makeRunDirectory(prefix = 'tunnel-share-', { root = process.env.XDG_RUNTIME_DIR || tmpdir() } = {}) {
+export async function makeRunDirectory(prefix = 'tunnel-share-', { root } = {}) {
+  if (root) return createRunDirectory(root, prefix)
+  if (isWindows()) {
+    // Tor's Windows build cannot open files below a non-ASCII user profile path
+    // (for example C:\Users\Тестер). Keep its config and data in an ASCII path.
+    let lastError
+    for (const base of windowsTorRoots()) {
+      try {
+        const runRoot = join(base, 'run')
+        await mkdir(runRoot, { recursive: true })
+        await mkdir(join(base, 'tor-data'), { recursive: true })
+        return await createRunDirectory(runRoot, prefix)
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError ?? new Error('Could not create a Tor runtime directory.')
+  }
+  return createRunDirectory(process.env.XDG_RUNTIME_DIR || tmpdir(), prefix)
+}
+
+async function createRunDirectory(root, prefix) {
   await sweepRunDirectories(root)
   const directory = await mkdtemp(join(root, prefix))
   await writeFile(join(directory, 'owner'), String(process.pid), { mode: 0o600 })
   return directory
+}
+
+export function windowsTorRoots({ env = process.env } = {}) {
+  const programData = env.ProgramData || env.PROGRAMDATA || 'C:\\ProgramData'
+  const publicRoot = env.PUBLIC || 'C:\\Users\\Public'
+  return [join(programData, 'Tunnel Share'), join(publicRoot, 'Tunnel Share')]
 }
 
 const STALE_RUN_DIRECTORY_MS = 60_000
@@ -81,7 +109,10 @@ async function open({ onProgress, ensure, launch, signal }) {
   const binary = await ensure()
   const runDirectory = await makeRunDirectory()
   try {
-    const tor = await launch({ binary, runDirectory, dataDirectory: join(getAppHome(), 'tor-data'), onProgress, signal })
+    const dataDirectory = isWindows()
+      ? join(dirname(dirname(runDirectory)), 'tor-data')
+      : join(getAppHome(), 'tor-data')
+    const tor = await launch({ binary, runDirectory, dataDirectory, onProgress, signal })
     let stopping
     const stop = () => stopping ??= (async () => {
       await tor.stop()
@@ -90,9 +121,16 @@ async function open({ onProgress, ensure, launch, signal }) {
     tor.closed?.then(stop, stop).catch(() => {})
     return {
       socketPath: tor.socketPath,
+      socksHost: tor.socksHost,
+      socksPort: tor.socksPort,
       bridges: tor.bridges,
       closed: tor.closed,
-      fetch: (isolation) => createTorFetch({ socketPath: tor.socketPath, isolation }),
+      fetch: (isolation) => createTorFetch({
+        socketPath: tor.socketPath,
+        socksHost: tor.socksHost,
+        socksPort: tor.socksPort,
+        isolation,
+      }),
       stop,
     }
   } catch (error) {

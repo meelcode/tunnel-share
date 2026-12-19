@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { chmod, lstat, rm, stat } from 'node:fs/promises'
 import { CancelledError } from './cancelled-error.js'
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
+import { bundledBinaryPath, isWindows } from './platform.js'
+import { killTree } from './process-tree.js'
 
 export async function encryptWithPicocrypt(filePath, {
   binary,
@@ -104,15 +106,27 @@ function runPicocrypt(command, args, spawnProcess, password, signal) {
 function runWithPassword(command, args, spawnProcess, password, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new CancelledError('Picocrypt was cancelled.'))
-    const child = spawnWithPrivateUmask(spawnProcess, 'script', ['-qec', [command, ...args].map(shellQuote).join(' '), '/dev/null'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    const windows = isWindows()
+    const helper = windows ? bundledBinaryPath('conpty-helper', { platform: 'win32' }) : null
+    if (windows && !helper) {
+      return reject(new Error('The Windows password helper (conpty-helper.exe) is missing. Reinstall Tunnel Share.'))
+    }
+    const child = windows
+      ? spawnProcess(helper, [command, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      : spawnWithPrivateUmask(spawnProcess, 'script', ['-qec', [command, ...args].map(shellQuote).join(' '), '/dev/null'], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
     let output = ''
     let answered = 0
     let cancelled = false
     let forced
     const onAbort = () => {
       cancelled = true
+      if (windows) {
+        if (child.pid) killTree(child.pid, { platform: 'win32' })
+        else child.kill()
+        return
+      }
       child.kill('SIGTERM')
       forced = setTimeout(() => child.kill('SIGKILL'), 5_000)
       forced.unref?.()
@@ -133,7 +147,9 @@ function runWithPassword(command, args, spawnProcess, password, signal) {
       cleanup()
       if (cancelled || signal?.aborted) return reject(new CancelledError('Picocrypt was cancelled.'))
       reject(new Error(error.code === 'ENOENT'
-        ? 'The script command from util-linux is required to enter a password.'
+        ? (isWindows()
+            ? 'The Windows password helper is missing. Reinstall Tunnel Share.'
+            : 'The script command from util-linux is required to enter a password.')
         : `Could not start Picocrypt: ${error.message}`))
     })
     child.once('close', (code) => {
@@ -179,12 +195,14 @@ function runInTerminal(command, args, spawnProcess, signal) {
     const cleanup = () => {
       process.off('SIGINT', cancel)
       process.off('SIGTERM', cancel)
+      if (isWindows()) process.off('SIGBREAK', cancel)
       signal?.removeEventListener('abort', cancel)
       clearTimeout(forced)
     }
 
     process.on('SIGINT', cancel)
     process.on('SIGTERM', cancel)
+    if (isWindows()) process.on('SIGBREAK', cancel)
     signal?.addEventListener('abort', cancel, { once: true })
 
     child.once('error', (error) => {

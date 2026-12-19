@@ -15,13 +15,15 @@
   ],
   "scripts": {
     "start": "node ./bin/tunnel-share.js",
-    "dist:linux": "electron-builder --linux AppImage deb --publish never"
+    "dist:linux": "electron-builder --linux AppImage deb --publish never",
+    "dist:win": "node scripts/build-windows.mjs"
   },
   "engines": {
     "node": ">=22.19.0"
   },
   "os": [
-    "linux"
+    "linux",
+    "win32"
   ],
   "dependencies": {
     "@inquirer/input": "^5.1.4",

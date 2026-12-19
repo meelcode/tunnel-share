@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CancelledError } from '../lib/cancelled-error.js'
+import { localIpcPath } from '../lib/platform.js'
 import { sanitizeSharedFile } from '../lib/metadata/index.js'
 import { startFileServer } from '../server/file-server.js'
 import { startTunnel as startTorTunnel } from '../server/tunnel.js'
@@ -25,7 +26,7 @@ export async function startShareSession(filePath, {
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Session cancelled.')
   const runDirectory = await makeDirectory('tunnel-share-session-')
-  const originSocket = join(runDirectory, 'origin.sock')
+  const originSocket = localIpcPath(runDirectory, 'origin')
   let server
   let tunnel
   let metadata
