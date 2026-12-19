@@ -38,26 +38,29 @@ Download from [Releases](https://github.com/meelcode/tunnel-share/releases/lates
 
 ### Windows 10/11 (x64)
 
-Run `Tunnel-Share-Setup-0.1.0-x64.exe`. The installer is unsigned, so SmartScreen may show **Windows protected your PC** — choose **More info → Run anyway**.
+Run `Tunnel-Share-Setup-0.1.1-x64.exe`. The installer is unsigned, so SmartScreen may show **Windows protected your PC** — choose **More info → Run anyway**.
 
 It installs per-machine to `C:\Program Files\Tunnel Share`, adds Desktop and Start Menu shortcuts, and bundles Windows builds of Tor, cloudflared, Picocrypt and the ConPTY password helper. It also:
 
 - creates an outbound Windows Firewall block rule `TunnelShareCloudflaredIsolation` for the bundled `cloudflared.exe`, so cloudflared can only reach the local Tor proxy on loopback;
 - creates `C:\ProgramData\Tunnel Share` with user write access for Tor's config and data, because Tor on Windows cannot open files under non-ASCII profile paths.
 
-Uninstall through **Settings → Apps**. A portable `Tunnel-Share-0.1.0-x64-windows.zip` is also published; the installer is recommended because it sets up the firewall rule and Tor directories automatically. The portable copy is unsigned too.
+Uninstall through **Settings → Apps**. A portable `Tunnel-Share-0.1.1-x64-windows.zip` is also published; the installer is recommended because it sets up the firewall rule and Tor directories automatically. The portable copy is unsigned too.
 
 ### Linux
 
-Download the **AppImage** or **.deb** from [Releases](https://github.com/meelcode/tunnel-share/releases/latest):
+Download the **AppImage**, **.deb** or **.rpm** from [Releases](https://github.com/meelcode/tunnel-share/releases/latest):
 
 ```bash
+# Fedora / RHEL-compatible (dnf)
+sudo dnf install ./Tunnel-Share-0.1.1-x86_64.rpm
+
 # Debian / Ubuntu
-sudo apt install ./Tunnel-Share-0.1.0-amd64.deb
+sudo apt install ./Tunnel-Share-0.1.1-amd64.deb
 
 # AppImage
-chmod +x Tunnel-Share-0.1.0-x86_64.AppImage
-./Tunnel-Share-0.1.0-x86_64.AppImage
+chmod +x Tunnel-Share-0.1.1-x86_64.AppImage
+./Tunnel-Share-0.1.1-x86_64.AppImage
 ```
 
 Or install the CLI and desktop app from source:
@@ -68,7 +71,7 @@ cd tunnel-share
 ./install.sh
 ```
 
-The AppImage and `.deb` need `tor` and `bubblewrap` from your distribution for sharing; receiving works without `bubblewrap`.
+The `.rpm` declares its Fedora dependencies, including `tor` and `bubblewrap`. The AppImage and `.deb` need `tor` and `bubblewrap` from your distribution for sharing; receiving works without `bubblewrap`.
 
 ## Use
 
@@ -94,7 +97,7 @@ npm install
 npm run dist:linux
 ```
 
-This builds the AppImage and `.deb` into `dist/`.
+This builds the AppImage, `.deb` and `.rpm` into `dist/`. RPM builds need `rpmbuild` and `xz`; on Fedora install `rpm-build` if `rpmbuild` is missing and `libxcrypt-compat` for electron-builder's bundled fpm.
 
 To cross-build the Windows release from Linux, you also need Go 1.23+, `unzip`, `zip`, `tar` and `7z` (`p7zip-full`):
 
@@ -105,7 +108,7 @@ npm run dist:win
 
 `dist:win` verifies downloaded assets against pinned SHA-256 values (Electron Windows runtime, Tor Expert Bundle, cloudflared, Picocrypt, NSIS and NSIS resources), builds `conpty-helper.exe` from `packaging/windows/conpty-helper`, and produces `Tunnel-Share-Setup-<version>-x64.exe`, `Tunnel-Share-<version>-x64-windows.zip` and updated `SHA256SUMS` in `dist/`. The Windows installer and portable zip are unsigned.
 
-Releases publish those four packages plus `SHA256SUMS`; the [release workflow](.github/workflows/release.yml) runs on `v*` tags. On Fedora, install `libxcrypt-compat` if the `.deb` build reports a missing `libcrypt.so.1`.
+Releases publish those five packages plus `SHA256SUMS`; the [release workflow](.github/workflows/release.yml) runs on `v*` tags.
 
 ## License
 

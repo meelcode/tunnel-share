@@ -62,6 +62,7 @@ linux:
   target:
     - AppImage
     - deb
+    - rpm
   category: Network;FileTransfer
   synopsis: Send and receive local files through a temporary tunnel over Tor
   description: Send and receive local files through a temporary Cloudflare tunnel over Tor.
@@ -102,5 +103,24 @@ deb:
   recommends:
     - libappindicator3-1
     - bubblewrap
+rpm:
+  packageName: tunnel-share
+  compression: xz
+  afterRemove: packaging/linux/rpm-after-remove.tpl
+  depends:
+    - gtk3
+    - libnotify
+    - nss
+    - libXScrnSaver
+    - libXtst
+    - xdg-utils
+    - at-spi2-core
+    - libsecret
+    - mesa-libgbm
+    - alsa-lib
+    - libuuid
+    - tor
+    - bubblewrap
+    - libappindicator-gtk3
 appImage:
   artifactName: Tunnel-Share-${version}-${arch}.${ext}

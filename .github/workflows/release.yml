@@ -5,11 +5,12 @@ name: Release
 # A release is built from a version tag (v<package.json version>) and contains only:
 #   - Tunnel-Share-<version>-x86_64.AppImage
 #   - Tunnel-Share-<version>-amd64.deb
+#   - Tunnel-Share-<version>-x86_64.rpm
 #   - Tunnel-Share-Setup-<version>-x64.exe (Windows installer)
 #   - Tunnel-Share-<version>-x64-windows.zip (portable Windows build)
 #   - SHA256SUMS (and optional SHA256SUMS.asc when a GPG key is configured)
 #
-# Man pages, shell completions, Flatpak, AUR, RPM/dnf and other packaging are
+# Man pages, shell completions, Flatpak, AUR, Pacman and other packaging are
 # intentionally not part of this release pipeline. They may be added later.
 
 on:
@@ -45,7 +46,10 @@ jobs:
       - name: Download Electron binary
         run: node node_modules/electron/install.js
 
-      - name: Build AppImage and .deb
+      - name: Install RPM build tools
+        run: command -v rpmbuild || (sudo apt-get update && sudo apt-get install -y rpm)
+
+      - name: Build AppImage, .deb and .rpm
         run: npm run dist:linux
 
       - name: Build Windows installer and portable zip
@@ -55,9 +59,9 @@ jobs:
         run: |
           cd dist
           shopt -s nullglob
-          files=(*.AppImage *.deb *.exe *.zip)
-          if [ "${#files[@]}" -lt 4 ]; then
-            echo "::error::expected Linux packages and Windows installer/zip in dist/"
+          files=(*.AppImage *.deb *.rpm *.exe *.zip)
+          if [ "${#files[@]}" -lt 5 ]; then
+            echo "::error::expected Linux packages (AppImage/deb/rpm) and Windows installer/zip in dist/"
             exit 1
           fi
           sha256sum "${files[@]}" > SHA256SUMS
@@ -107,9 +111,21 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Tunnel Share ${{ github.ref_name }}
+          body: |
+            **One file. One link. One download.**
+
+            Release packages are attached below:
+
+            - **Linux:** AppImage, `.deb` (Debian/Ubuntu) and `.rpm` (Fedora / dnf)
+            - **Windows 10/11 x64:** installer `.exe` and portable `.zip`
+            - `SHA256SUMS` for verifying downloads
+
+            Install the `.rpm` with `sudo dnf install ./Tunnel-Share-*.rpm`; it declares `tor` and `bubblewrap` as dependencies. AppImage and `.deb` need `tor` and `bubblewrap` from your distribution for sharing.
+            Windows artifacts are unsigned — SmartScreen may show a warning; see the README for install notes.
           files: |
             dist/*.AppImage
             dist/*.deb
+            dist/*.rpm
             dist/*.exe
             dist/*.zip
             dist/SHA256SUMS

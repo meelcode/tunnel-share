@@ -188,7 +188,7 @@ function directorySizeKb(directory) {
 
 async function writeChecksums() {
   const names = readdirSync(DIST)
-    .filter((name) => /\.(?:AppImage|deb|exe|zip)$/.test(name))
+    .filter((name) => /\.(?:AppImage|deb|rpm|exe|zip)$/.test(name))
     .sort()
   const lines = []
   for (const name of names) lines.push(`${await sha256File(join(DIST, name))}  ${name}`)
