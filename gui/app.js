@@ -1,6 +1,6 @@
 import { ICONS } from './icons.js'
 
-const api = window.tunnelShare
+const api = window.parent.connectTab(window)
 const $ = (selector) => document.querySelector(selector)
 
 const RESULTS = {
@@ -19,14 +19,37 @@ let countdown
 let retry = false
 let resultAction = 'send'
 let cloudflareAvailable = true
-let diagnosticTimer
 let lastPacketUi = 0
 let volume
 
 for (const element of document.querySelectorAll('[data-icon]')) element.innerHTML = ICONS[element.dataset.icon]
 
+const MODES = ['pick', 'receive', 'decrypt']
+
 function show(name) {
   for (const screen of document.querySelectorAll('.screen')) screen.hidden = screen.dataset.screen !== name
+  $('#modes').hidden = !MODES.includes(name)
+  for (const mode of document.querySelectorAll('.mode')) {
+    if (mode.dataset.mode === name) mode.setAttribute('aria-current', 'page')
+    else mode.removeAttribute('aria-current')
+  }
+  reportTab(name)
+}
+
+/** Keeps the tab strip in step with the screen. */
+function reportTab(name) {
+  const status = {
+    pick: { title: 'New transfer', state: 'idle' },
+    system: { title: 'New transfer', state: 'idle' },
+    options: { title: file?.name, state: 'idle' },
+    receive: { title: 'Receive', state: 'idle' },
+    decrypt: { title: volume?.name ?? 'Decrypt', state: 'idle' },
+    working: { title: file?.name, state: 'busy' },
+    ready: { title: sharedName, state: 'ready' },
+    sending: { title: sharedName, state: 'sending', ratio: 0 },
+    receiving: { title: volume?.name ?? 'Receiving', state: 'busy' },
+  }[name]
+  if (status) api.report({ ...status, vacant: name === 'pick' })
 }
 
 function current() {
@@ -50,6 +73,7 @@ async function select(request) {
     file = selected
     const bundle = file.kind === 'bundle'
     $('#file-name').textContent = file.name
+    $('#file-icon').innerHTML = bundle ? ICONS.folder : ICONS.file
     $('#file-size').textContent = bundle ? file.selectionText : file.sizeText
     const encrypted = !bundle && file.name.toLowerCase().endsWith('.pcv')
     $('#file-note').hidden = bundle || encrypted
@@ -58,8 +82,8 @@ async function select(request) {
     $('#metadata-warning').hidden = !file.metadataKept
     $('#file-bundle-note').hidden = !bundle
     $('#file-estimate').textContent = file.estimateText === 'under a minute'
-      ? 'Under a minute through Tor (about 1 MB/s)'
-      : `≈ ${file.estimateText} at ~1 MB/s through Tor`
+      ? 'Under a minute through Tor'
+      : `About ${file.estimateText} through Tor`
     resetOptions()
     show('options')
   } catch (error) {
@@ -85,72 +109,22 @@ function resetPasswordTools() {
 }
 
 function updatePicocryptSummary() {
-  const labels = []
-  if ($('#encrypt').checked) {
-    const options = []
-    if ($('#picocrypt-paranoid').checked) options.push('Paranoid mode')
-    if ($('#picocrypt-reed-solomon').checked) options.push('Reed-Solomon')
-    if ($('#picocrypt-deniability').checked) options.push('Deniability')
-    if ($('#delete-original').checked) options.push('Delete files')
-    labels.push(options.length ? options.join(' · ') : 'Standard encryption')
-  } else {
-    labels.push('Not encrypting')
-  }
-  if ($('#picocrypt-compress').checked) labels.push('Compress files')
-  $('#picocrypt-summary').textContent = labels.join(' · ')
-}
-
-function setOptionDisabled(selector, labelSelector, disabled, reason = '') {
-  const input = $(selector)
-  const label = $(labelSelector)
-  input.disabled = disabled
-  label.classList.toggle('disabled', disabled)
-  if (reason) label.title = reason
-  else label.removeAttribute('title')
+  const options = []
+  if ($('#picocrypt-paranoid').checked) options.push('Paranoid mode')
+  if ($('#picocrypt-reed-solomon').checked) options.push('Reed-Solomon')
+  if ($('#picocrypt-deniability').checked) options.push('Deniability')
+  if ($('#delete-original').checked) options.push('Delete files')
+  $('#picocrypt-summary').textContent = options.length ? options.join(', ') : 'Standard encryption'
 }
 
 function syncPicocryptOptions() {
-  const encrypt = $('#encrypt').checked
   const bundle = file?.kind === 'bundle'
-  const encryptionReason = encrypt ? '' : 'Turn on password protection to use this option.'
-  for (const [input, label] of [
-    ['#picocrypt-paranoid', '#label-picocrypt-paranoid'],
-    ['#picocrypt-reed-solomon', '#label-picocrypt-reed-solomon'],
-    ['#delete-original', '#label-delete-original'],
-    ['#picocrypt-deniability', '#label-picocrypt-deniability'],
-  ]) setOptionDisabled(input, label, !encrypt, encryptionReason)
-  setOptionDisabled(
-    '#picocrypt-compress',
-    '#label-picocrypt-compress',
-    !bundle,
-    bundle ? '' : 'Only available for several files or a folder.',
-  )
-  setOptionDisabled(
-    '#picocrypt-recursively',
-    '#label-picocrypt-recursively',
-    true,
-    'In Picocrypt this processes each selected item separately; Tunnel Share sends one link.',
-  )
-  $('#compress-hint').textContent = bundle
-    ? 'Compress the ZIP archive contents with Deflate before sharing.'
-    : 'Only for several files or a folder: compress the ZIP archive with Deflate.'
+  $('#password-fields').hidden = !$('#encrypt').checked
+  $('#compress-row').hidden = !bundle
   $('#delete-hint').textContent = bundle
     ? 'Deletes the packed files after encrypting. Symbolic links stay.'
     : 'Deletes the original file after encrypting.'
-  $('#encrypt-options-hint').hidden = encrypt
   updatePicocryptSummary()
-  updateDeniabilityHint()
-}
-
-function updateDeniabilityHint() {
-  $('#deniability-hint').hidden = !($('#encrypt').checked && $('#picocrypt-deniability').checked)
-}
-
-function updateTransportHint() {
-  const transport = $('[name="transport"]:checked')?.value ?? 'cloudflare'
-  $('#transport-hint').textContent = transport === 'tor'
-    ? 'Tor-only link: no Cloudflare. The recipient must open it in Tunnel Share, the CLI receiver, or Tor Browser.'
-    : 'Cloudflare link: works in any browser; your connection still goes through Tor.'
 }
 
 function syncTransportAvailability() {
@@ -158,8 +132,10 @@ function syncTransportAvailability() {
   const tor = $('[name="transport"][value="tor"]')
   cloudflare.disabled = !cloudflareAvailable
   cloudflare.closest('label').classList.toggle('disabled', !cloudflareAvailable)
+  $('#cloudflare-hint').textContent = cloudflareAvailable
+    ? 'A Cloudflare link. You stay behind Tor.'
+    : 'Unavailable on this computer.'
   if (!cloudflareAvailable && cloudflare.checked) tor.checked = true
-  updateTransportHint()
 }
 
 function formatPacketSize(bytes) {
@@ -178,26 +154,6 @@ function formatReceiverPackets(packets) {
   if (!packets) return ''
   const pct = packets.total > 0 ? Math.round((packets.received / packets.total) * 100) : 100
   return `Packets: ${packets.received} / ${packets.total} received (${pct}%) · ${packets.pending} pending · ${packets.saved} saved`
-}
-
-function formatVersion(value) {
-  const text = String(value ?? '').trim()
-  if (!text) return ''
-  return /^v/i.test(text) ? `v${text.slice(1)}` : `v${text}`
-}
-
-function applyUpdateStatus(info) {
-  const version = info?.version ?? info?.currentVersion
-  if (version) $('#app-version').textContent = formatVersion(version)
-  const update = info?.update ?? info
-  const button = $('#update-link')
-  if (update?.updateAvailable && update.latestVersion) {
-    button.textContent = `Update ${formatVersion(update.latestVersion)} →`
-    button.title = 'Download the latest version'
-    button.hidden = false
-  } else {
-    button.hidden = true
-  }
 }
 
 function updateReceivePicocryptSummary() {
@@ -225,15 +181,6 @@ function resetReceivePicocrypt() {
   updateReceivePicocryptSummary()
 }
 
-function showDiagnosticStatus(text, isError = false) {
-  const status = $('#diagnostic-status')
-  status.textContent = text
-  status.hidden = !text
-  status.classList.toggle('error', isError)
-  clearTimeout(diagnosticTimer)
-  if (text) diagnosticTimer = setTimeout(() => { status.hidden = true }, 15000)
-}
-
 function applyConfig(config) {
   const group = $('.segmented')
   const ttlMinutes = config?.ttlMinutes
@@ -257,7 +204,6 @@ function applyConfig(config) {
 
 function resetOptions() {
   $('#encrypt').checked = false
-  $('#password-fields').hidden = true
   $('#password').value = ''
   $('#confirm').value = ''
   $('#delete-original').checked = false
@@ -265,6 +211,7 @@ function resetOptions() {
   $('#picocrypt-compress').checked = false
   $('#picocrypt-reed-solomon').checked = true
   $('#picocrypt-deniability').checked = false
+  $('#picocrypt-options').open = false
   syncPicocryptOptions()
   $('[name="transport"][value="cloudflare"]').checked = cloudflareAvailable
   $('[name="transport"][value="tor"]').checked = !cloudflareAvailable
@@ -290,6 +237,7 @@ function create() {
   $('[data-step="pack"]').hidden = !bundle
   $('[data-step="encrypt"]').hidden = !encrypt
   $('#encrypt-step-label').textContent = bundle ? 'Encrypting the archive' : 'Encrypting the file'
+  $('#working-name').textContent = file.name
   show('working')
   api.share({
     ...(bundle ? { paths: file.paths, archive: { compress } } : { path: file.path }),
@@ -415,6 +363,7 @@ function startReceive() {
   $('#receive-packets').textContent = ''
   lastPacketUi = 0
   $('#receiving-title').textContent = 'Checking the link'
+  volume = undefined
   show('receiving')
   api.receive({ url, password, picocrypt }).catch((error) => {
     showResult({
@@ -458,14 +407,15 @@ function applyDiagnostics(info) {
 
 async function checkSystem() {
   try {
-    const blocked = applyDiagnostics(await api.diagnostics())
+    const blocked = applyDiagnostics(await api.diagnostics({ refresh: true }))
     if (!blocked) {
       show('pick')
       return
     }
     show('system')
   } catch (error) {
-    showDiagnosticStatus(`Could not check the system: ${message(error)}`, true)
+    $('#system-note').textContent = `Could not check the system: ${message(error)}`
+    show('system')
   }
 }
 
@@ -479,10 +429,12 @@ function showResult({ icon, title, text }, isError = false, action = 'send', pat
   $('#done-icon').innerHTML = ICONS[icon] ?? ICONS.close
   $('#done-icon').className = `result-icon${isError || icon === 'close' ? ' error' : ''}`
   $('#done-title').textContent = title
+  $('#done-diagnostics').hidden = !isError
   $('#done-text').textContent = text
   $('#done-path').textContent = path ?? ''
   $('#done-path').hidden = !path
   show('done')
+  api.report({ state: isError || icon === 'close' ? 'error' : icon === 'check' ? 'done' : 'idle' })
 }
 
 const handlers = {
@@ -499,7 +451,7 @@ const handlers = {
     $('#link').value = link
     $('#qr').innerHTML = qr
     $('#password-note').hidden = !encrypted
-    $('#ready-title').textContent = transport === 'tor' ? 'Send this Tor-only link' : 'Send this link'
+    $('#ready-name').textContent = name
     $('#transport-note').hidden = transport !== 'tor'
     $('#ready-warning').textContent = warning ?? ''
     $('#ready-warning').hidden = !warning
@@ -518,6 +470,7 @@ const handlers = {
   },
   progress({ ratio, text }) {
     $('#bar').style.width = `${ratio * 100}%`
+    api.report({ ratio })
     $('#sending-stats').textContent = text
   },
   packets(packets) {
@@ -554,6 +507,7 @@ const handlers = {
     $('#receiving-title').textContent = encrypted ? 'Downloading and decrypting' : 'Downloading the file'
     $('[data-receive-step="decrypt"]').hidden = !encrypted
     $('#receive-stats').textContent = `${name} · ${sizeText}`
+    api.report({ title: name })
   },
   'receive-step'({ step, state, detail }) {
     const item = $(`[data-receive-step="${step}"]`)
@@ -564,6 +518,7 @@ const handlers = {
   'receive-progress'({ ratio, text }) {
     $('#receive-progress').hidden = false
     $('#receive-bar').style.width = `${ratio * 100}%`
+    api.report({ ratio })
     $('#receive-stats').textContent = text
   },
   'receive-packets'(packets) {
@@ -584,6 +539,7 @@ const handlers = {
     const hash = sha256
       ? `${encrypted ? 'Encrypted file ' : ''}SHA-256 ${verified ? 'verified' : 'not verified'}`
       : 'SHA-256 not provided'
+    api.report({ title: name })
     showResult({ icon: 'check', title: 'File received', text: `${name} · ${sizeText} · ${hash}` }, false, 'receive', path)
   },
   'receive-cancelled'({ keptPath, encrypted }) {
@@ -597,6 +553,8 @@ const handlers = {
   },
   decrypted({ path, name, sizeText }) {
     resetDecryptRecovery()
+    volume = undefined
+    api.report({ title: name })
     showResult({ icon: 'check', title: 'File decrypted', text: `${name} · ${sizeText}. The encrypted copy was kept.` }, false, 'decrypt', path)
   },
   'decrypt-cancelled'() {
@@ -667,8 +625,12 @@ document.addEventListener('drop', (event) => {
     if (path) selectVolume(api.inspectVolume(path))
     return
   }
-  if (!['pick', 'options'].includes(current())) return
   const paths = droppedPaths(event.dataTransfer)
+  if (!['pick', 'options'].includes(current())) {
+    // This tab is taken, so the files get a tab of their own.
+    if (paths.length) api.inspect(paths).then(api.openTab).catch(() => {})
+    return
+  }
   if (!paths.length) {
     const text = 'Drop files or a folder onto the window, or use the buttons.'
     if (current() === 'pick') showError('#pick-error', text)
@@ -681,15 +643,14 @@ document.addEventListener('drop', (event) => {
 $('#choose-files').addEventListener('click', () => select(api.chooseFiles()))
 $('#choose-folder').addEventListener('click', () => select(api.chooseFolder()))
 $('#change').addEventListener('click', () => show('pick'))
+$('#open-send').addEventListener('click', () => show('pick'))
 $('#open-receive').addEventListener('click', () => {
-  showError('#pick-error', '')
-  resetReceiveForm()
+  showError('#receive-error', '')
   show('receive')
   $('#receive-url').focus()
 })
 $('#open-decrypt').addEventListener('click', () => {
-  resetDecryptRecovery()
-  openDecrypt()
+  openDecrypt(volume)
 })
 $('#decrypt-instead').addEventListener('click', () => {
   resetDecryptRecovery()
@@ -697,7 +658,6 @@ $('#decrypt-instead').addEventListener('click', () => {
 })
 $('#choose-volume').addEventListener('click', () => selectVolume(api.chooseVolume()))
 $('#start-decrypt').addEventListener('click', startDecrypt)
-$('#back-decrypt').addEventListener('click', () => show('pick'))
 $('#decrypt-password').addEventListener('keydown', (event) => { if (event.key === 'Enter') startDecrypt() })
 $('#show-decrypt-password').addEventListener('click', () => {
   setDecryptPasswordVisibility($('#decrypt-password').type === 'password')
@@ -712,13 +672,9 @@ $('#copy-system').addEventListener('click', async () => {
   $('#copy-system').textContent = 'Copied'
 })
 $('#close-system').addEventListener('click', () => show('pick'))
-$('#back-receive').addEventListener('click', () => show('pick'))
 $('#start-receive').addEventListener('click', startReceive)
 $('#show-receive-password').addEventListener('click', () => {
   setReceivePasswordVisibility($('#receive-password').type === 'password')
-})
-$('#update-link').addEventListener('click', () => {
-  api.openUpdate().catch(() => {})
 })
 $('#toggle-receive-picocrypt').addEventListener('click', () => {
   setReceivePicocryptExpanded($('#receive-picocrypt-options').hidden)
@@ -729,20 +685,7 @@ for (const input of [$('#receive-picocrypt-fix'), $('#receive-picocrypt-keep')])
 for (const input of [$('#receive-url'), $('#receive-password')]) {
   input.addEventListener('keydown', (event) => { if (event.key === 'Enter') startReceive() })
 }
-$('#save-diagnostics').addEventListener('click', async () => {
-  const button = $('#save-diagnostics')
-  button.disabled = true
-  try {
-    const result = await api.saveDiagnostics()
-    showDiagnosticStatus(`Diagnostics saved: ${result.path}`)
-  } catch (error) {
-    showDiagnosticStatus(`Could not save diagnostics: ${message(error)}`, true)
-  } finally {
-    button.disabled = false
-  }
-})
 $('#encrypt').addEventListener('change', (event) => {
-  $('#password-fields').hidden = !event.target.checked
   if (!event.target.checked) setPasswordVisibility(false)
   showError('#options-error', '')
   syncPicocryptOptions()
@@ -751,13 +694,11 @@ $('#encrypt').addEventListener('change', (event) => {
 for (const input of [$('#picocrypt-paranoid'), $('#picocrypt-compress'), $('#picocrypt-reed-solomon'), $('#picocrypt-deniability'), $('#delete-original')]) {
   input.addEventListener('change', () => {
     updatePicocryptSummary()
-    updateDeniabilityHint()
     showError('#options-error', '')
   })
 }
 for (const input of document.querySelectorAll('[name="transport"]')) {
   input.addEventListener('change', () => {
-    updateTransportHint()
     showError('#options-error', '')
   })
 }
@@ -794,12 +735,13 @@ $('#copy-password').addEventListener('click', async () => {
 $('#copy').addEventListener('click', async () => {
   await api.copy($('#link').value)
   $('#copy').lastElementChild.textContent = 'Copied'
-  setTimeout(() => { $('#copy').lastElementChild.textContent = 'Copy' }, 1500)
+  setTimeout(() => { $('#copy').lastElementChild.textContent = 'Copy link' }, 1500)
 })
 $('#stop').addEventListener('click', () => api.stop())
 $('#cancel').addEventListener('click', () => api.stop())
 $('#cancel-share').addEventListener('click', () => api.stop())
 $('#cancel-receive').addEventListener('click', () => api.stop())
+$('#done-diagnostics').addEventListener('click', () => api.saveDiagnostics())
 $('#again').addEventListener('click', () => {
   if (resultAction === 'decrypt') return openDecrypt()
   if (resultAction === 'receive') {
@@ -813,10 +755,9 @@ $('#again').addEventListener('click', () => {
   show('pick')
 })
 
+show('pick')
 api.config().then(applyConfig).catch(() => {})
 api.diagnostics().then(applyDiagnostics).catch(() => {})
-api.appInfo().then(applyUpdateStatus).catch(() => {})
-api.onUpdateStatus?.((info) => applyUpdateStatus(info))
 api.initialFile().then((selected) => {
   if (selected && current() === 'pick') select(Promise.resolve(selected))
 })

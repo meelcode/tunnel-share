@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+    <meta name="color-scheme" content="light dark">
+    <title>Tunnel Share</title>
+    <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="app.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <nav class="modes" id="modes" aria-label="What to do">
+      <button class="mode" id="open-send" type="button" data-mode="pick">Send</button>
+      <button class="mode" id="open-receive" type="button" data-mode="receive">Receive</button>
+      <button class="mode" id="open-decrypt" type="button" data-mode="decrypt">Decrypt</button>
+    </nav>
+
+    <section class="screen" data-screen="pick">
+      <div class="drop" id="drop">
+        <img class="drop-mascot" src="/icon.svg" alt="">
+        <h1 class="drop-title">Drop files or a folder here</h1>
+        <p class="drop-hint">You get a link that works once. The transfer goes through Tor.</p>
+        <div class="drop-actions">
+          <button class="button" id="choose-files" type="button">Choose files</button>
+          <button class="button quiet" id="choose-folder" type="button">Choose folder</button>
+        </div>
+      </div>
+      <p class="notice" id="isolation-warning" role="status" hidden>
+        <span id="isolation-text"></span>
+        <button class="link-button" id="open-system" type="button">How to fix</button>
+      </p>
+      <p class="error" id="pick-error" hidden></p>
+    </section>
+
+    <section class="screen" data-screen="system" hidden>
+      <h1 class="title">Cloudflare sharing is unavailable</h1>
+      <p class="meta" id="system-text"></p>
+      <p class="note" id="system-note"></p>
+      <pre class="code" id="system-command"></pre>
+      <div class="actions">
+        <button class="button block" id="check-system" type="button">Check again</button>
+        <button class="button quiet block" id="copy-system" type="button" hidden>Copy command</button>
+        <button class="button quiet block" id="close-system" type="button">Back</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="receive" hidden>
+      <h1 class="title" id="receive-title">Receive a file</h1>
+      <p class="meta">Paste the link you were sent. It works once, and the download goes through Tor.</p>
+      <div class="receive-form">
+        <label class="field-label" for="receive-url">Share link</label>
+        <input class="input" id="receive-url" type="url" placeholder="https:// or http://" autocomplete="off" spellcheck="false">
+        <div class="receive-password" id="receive-password-fields" hidden>
+          <p class="row-hint" id="receive-password-note"></p>
+          <label class="field-label" for="receive-password">Password</label>
+          <div class="password-field">
+            <input class="input" id="receive-password" type="password" placeholder="Picocrypt password" aria-label="Picocrypt password" autocomplete="current-password">
+            <button class="link-button" id="show-receive-password" type="button" aria-pressed="false">Show</button>
+          </div>
+          <div class="picocrypt-row">
+            <button class="link-button" id="toggle-receive-picocrypt" type="button" aria-expanded="false" aria-controls="receive-picocrypt-options">Recovery options</button>
+            <span class="row-hint" id="receive-picocrypt-summary">No recovery options</span>
+          </div>
+          <div class="picocrypt-options" id="receive-picocrypt-options" hidden>
+            <div class="picocrypt-grid">
+              <label class="check picocrypt-option">
+                <input id="receive-picocrypt-fix" type="checkbox">
+                <span><strong>Repair damaged volume</strong><small>Reed-Solomon recovery for corrupted headers and data.</small></span>
+              </label>
+              <label class="check picocrypt-option">
+                <input id="receive-picocrypt-keep" type="checkbox">
+                <span><strong>Keep output if corrupted</strong><small>Keeps the file even if integrity verification fails.</small></span>
+              </label>
+            </div>
+            <p class="row-hint">Only for a damaged Picocrypt volume.</p>
+          </div>
+        </div>
+        <p class="error" id="receive-error" hidden></p>
+      </div>
+      <div class="actions">
+        <button class="button block" id="start-receive" type="button">Receive</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="decrypt" hidden>
+      <h1 class="title">Decrypt a file</h1>
+      <p class="meta" id="decrypt-intro">For a <code>.pcv</code> file that is already on this computer. The encrypted copy stays where it is.</p>
+      <div class="receive-form">
+        <div class="volume-field">
+          <span class="volume-name" id="decrypt-name">No file chosen</span>
+          <button class="button quiet small" id="choose-volume" type="button">Choose file</button>
+        </div>
+        <label class="field-label" for="decrypt-password">Password</label>
+        <div class="password-field">
+          <input class="input" id="decrypt-password" type="password" placeholder="Picocrypt password" autocomplete="current-password">
+          <button class="link-button" id="show-decrypt-password" type="button" aria-pressed="false">Show</button>
+        </div>
+        <div class="picocrypt-row">
+          <button class="link-button" id="toggle-decrypt-recovery" type="button" aria-expanded="false" aria-controls="decrypt-recovery">Recovery options</button>
+        </div>
+        <div class="picocrypt-options" id="decrypt-recovery" hidden>
+          <div class="picocrypt-grid">
+            <label class="check picocrypt-option">
+              <input id="decrypt-fix" type="checkbox">
+              <span><strong>Repair damaged volume</strong><small>Reed-Solomon recovery for corrupted headers and data.</small></span>
+            </label>
+            <label class="check picocrypt-option">
+              <input id="decrypt-keep" type="checkbox">
+              <span><strong>Keep output if corrupted</strong><small>Keeps the file even if integrity verification fails.</small></span>
+            </label>
+          </div>
+        </div>
+        <p class="error" id="decrypt-error" role="alert" hidden></p>
+      </div>
+      <div class="actions">
+        <button class="button block" id="start-decrypt" type="button">Decrypt</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="receiving" hidden>
+      <h1 class="title" id="receiving-title">Checking the link</h1>
+      <ol class="steps">
+        <li data-receive-step="tor"><span class="step-icon"></span><span>Connecting to Tor</span><span class="step-detail"></span></li>
+        <li data-receive-step="metadata"><span class="step-icon"></span><span>Checking the link</span><span class="step-detail"></span></li>
+        <li data-receive-step="tools"><span class="step-icon"></span><span>Getting ready</span><span class="step-detail"></span></li>
+        <li data-receive-step="download"><span class="step-icon"></span><span>Downloading the file</span><span class="step-detail"></span></li>
+        <li data-receive-step="decrypt"><span class="step-icon"></span><span>Decrypting</span><span class="step-detail"></span></li>
+        <li data-receive-step="save"><span class="step-icon"></span><span>Saving</span><span class="step-detail"></span></li>
+      </ol>
+      <div class="progress transfer receive-transfer" id="receive-progress" hidden><span id="receive-bar"></span></div>
+      <p class="meta" id="receive-stats" role="status" aria-live="polite">Starting…</p>
+      <p class="packet-stats" id="receive-packets" role="status" aria-live="polite" hidden></p>
+      <div class="actions">
+        <button class="button quiet block" id="cancel-receive" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="options" hidden>
+      <div class="file-card">
+        <span class="file-icon" id="file-icon"></span>
+        <div class="file-text">
+          <h1 class="file-name" id="file-name"></h1>
+          <p class="file-details"><span id="file-size"></span><span id="file-estimate"></span></p>
+        </div>
+        <button class="button quiet small" id="change" type="button">Change</button>
+      </div>
+      <p class="hint" id="file-decrypt" hidden>This file is already encrypted. <button class="link-button" id="decrypt-instead" type="button">Decrypt it instead</button></p>
+      <p class="hint" id="file-note">Location, camera and author data is removed from photos and MP3s before sending.</p>
+      <p class="hint" id="file-bundle-note" hidden>Everything goes into one ZIP archive. Location, camera and author data is removed from photos and MP3s inside; symbolic links are skipped.</p>
+      <p class="notice warning" id="metadata-warning" role="status" hidden></p>
+
+      <section class="group">
+        <label class="row">
+          <span>
+            <span class="row-title">Protect with a password</span>
+            <span class="row-hint">Encrypts before anything leaves this computer.</span>
+          </span>
+          <input class="switch" id="encrypt" type="checkbox">
+        </label>
+        <div class="password" id="password-fields" hidden>
+          <input class="input" id="password" type="password" placeholder="Password" aria-label="Password" autocomplete="new-password">
+          <input class="input" id="confirm" type="password" placeholder="Repeat password" aria-label="Repeat password" autocomplete="new-password">
+          <div class="password-tools">
+            <button class="button quiet small" id="generate-password" type="button">Generate</button>
+            <button class="link-button" id="show-password" type="button" aria-pressed="false">Show</button>
+            <button class="button quiet small" id="copy-password" type="button" hidden>Copy</button>
+          </div>
+          <details class="advanced" id="picocrypt-options">
+            <summary><span>Encryption options</span><span class="row-hint" id="picocrypt-summary"></span></summary>
+            <label class="check"><input id="picocrypt-paranoid" type="checkbox" checked><span><strong>Paranoid mode</strong><small>Two ciphers and a slower key.</small></span></label>
+            <label class="check"><input id="picocrypt-reed-solomon" type="checkbox" checked><span><strong>Reed-Solomon</strong><small>Lets a damaged file be repaired. Adds about 6% to the size.</small></span></label>
+            <label class="check"><input id="picocrypt-deniability" type="checkbox"><span><strong>Deniability</strong><small>Hides that this is a Picocrypt file: the contents look like random data.</small></span></label>
+            <label class="check"><input id="delete-original" type="checkbox"><span><strong>Delete files</strong><small id="delete-hint">Deletes the original file after encrypting.</small></span></label>
+          </details>
+        </div>
+        <label class="row" id="compress-row" hidden>
+          <span>
+            <span class="row-title">Compress files</span>
+            <span class="row-hint">A smaller archive that takes longer to pack.</span>
+          </span>
+          <input class="switch" id="picocrypt-compress" type="checkbox">
+        </label>
+      </section>
+
+      <p class="group-title" id="ttl-title">Link works for</p>
+      <div class="segmented" role="radiogroup" aria-labelledby="ttl-title">
+        <label><input type="radio" name="ttl" value="5" checked><span>5 min</span></label>
+        <label><input type="radio" name="ttl" value="15"><span>15 min</span></label>
+        <label><input type="radio" name="ttl" value="30"><span>30 min</span></label>
+        <label><input type="radio" name="ttl" value="60"><span>1 hour</span></label>
+      </div>
+
+      <p class="group-title" id="transport-title">The recipient opens it in</p>
+      <div class="routes" role="radiogroup" aria-labelledby="transport-title">
+        <label class="route">
+          <input type="radio" name="transport" value="cloudflare" checked>
+          <span><strong>Any browser</strong><small id="cloudflare-hint">A Cloudflare link. You stay behind Tor.</small></span>
+        </label>
+        <label class="route onion">
+          <input type="radio" name="transport" value="tor">
+          <span><strong>Tor only</strong><small>No Cloudflare. Needs Tor Browser or Tunnel Share.</small></span>
+        </label>
+      </div>
+
+      <div class="actions">
+        <p class="error" id="options-error" role="alert" hidden></p>
+        <button class="button block" id="create" type="button">Create link</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="working" hidden>
+      <h1 class="title">Creating your link</h1>
+      <p class="meta" id="working-name"></p>
+      <ol class="steps">
+        <li data-step="tor"><span class="step-icon"></span><span>Connecting to Tor</span><span class="step-detail"></span></li>
+        <li data-step="tools"><span class="step-icon"></span><span>Getting ready</span><span class="step-detail"></span></li>
+        <li data-step="pack" hidden><span class="step-icon"></span><span>Packing the archive</span><span class="step-detail"></span></li>
+        <li data-step="encrypt"><span class="step-icon"></span><span id="encrypt-step-label">Encrypting the file</span><span class="step-detail"></span></li>
+        <li data-step="connect"><span class="step-icon"></span><span>Creating the link</span><span class="step-detail"></span></li>
+      </ol>
+      <div class="actions">
+        <button class="button quiet block" id="cancel-share" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="ready" hidden>
+      <h1 class="title" id="ready-title">Your link is ready</h1>
+      <p class="meta" id="ready-name"></p>
+      <input class="link" id="link" type="text" readonly aria-label="Share link">
+      <button class="button block" id="copy" type="button"><span data-icon="copy"></span><span>Copy link</span></button>
+      <p class="expiry"><span>Works once</span><span id="countdown"></span></p>
+      <div class="qr" id="qr"></div>
+      <p class="note" id="password-note" hidden><span data-icon="lock"></span><span>Tell the recipient the password another way, for example by phone.</span></p>
+      <p class="note onion" id="transport-note" hidden><span data-icon="link"></span><span>This link opens only in Tor Browser or Tunnel Share.</span></p>
+      <p class="notice warning" id="ready-warning" role="status" hidden></p>
+      <div class="actions">
+        <button class="button quiet block" id="stop" type="button">Stop sharing</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="sending" hidden>
+      <h1 class="title">Sending</h1>
+      <p class="meta" id="sending-name"></p>
+      <div class="progress transfer"><span id="bar"></span></div>
+      <p class="meta" id="sending-stats">Starting…</p>
+      <p class="packet-stats" id="sending-packets" role="status" aria-live="polite" hidden></p>
+      <div class="actions">
+        <button class="button quiet block" id="cancel" type="button">Stop sending</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="done" hidden>
+      <span class="result-icon" id="done-icon"></span>
+      <h1 class="title" id="done-title"></h1>
+      <p class="meta" id="done-text"></p>
+      <p class="meta done-path" id="done-path" hidden></p>
+      <div class="actions">
+        <button class="button block" id="again" type="button">Send another file</button>
+        <button class="button quiet block" id="done-diagnostics" type="button" hidden>Save diagnostics…</button>
+      </div>
+    </section>
+  </body>
+</html>

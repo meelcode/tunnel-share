@@ -1,6 +1,6 @@
 import { Menu, Tray, nativeImage, shell } from 'electron'
 import { formatVersionLabel, trayMenuTemplate } from './tray-menu.js'
-import { trayStateForEvent } from './tray-status.js'
+import { combineTrayStates, trayStateForEvent } from './tray-status.js'
 
 export function createTray({
   iconPath,
@@ -13,7 +13,8 @@ export function createTray({
   onCheckUpdate,
 }) {
   const tray = new Tray(nativeImage.createFromPath(iconPath))
-  let state = { status: 'Ready', sharing: false, link: null }
+  const tabs = new Map()
+  let state = combineTrayStates([])
   let updateInfo = {
     status: 'idle',
     currentVersion: version,
@@ -34,7 +35,7 @@ export function createTray({
       update: updateInfo,
       onShow,
       onQuit,
-      onStop,
+      onStop: () => onStop([...tabs].filter(([, tab]) => tab.sharing).map(([id]) => id)),
       onCopyLink,
       onCheckUpdate,
       onOpenLink: (url) => {
@@ -47,10 +48,19 @@ export function createTray({
   render()
 
   return {
-    update(event) {
-      const next = trayStateForEvent(state, event)
-      if (next.status === state.status && next.sharing === state.sharing && next.link === state.link) return
-      state = next
+    update(id, event) {
+      const previous = tabs.get(id) ?? { status: 'Ready', sharing: false, link: null }
+      const next = { ...trayStateForEvent(previous, event), name: event.type === 'ready' ? event.name : previous.name }
+      if (next.status === previous.status && next.sharing === previous.sharing && next.link === previous.link) return
+      // Keep the most recently changed tab last: the menu shows its status.
+      tabs.delete(id)
+      tabs.set(id, next)
+      state = combineTrayStates(tabs.values())
+      render()
+    },
+    remove(id) {
+      if (!tabs.delete(id)) return
+      state = combineTrayStates(tabs.values())
       render()
     },
     setUpdateInfo(info) {

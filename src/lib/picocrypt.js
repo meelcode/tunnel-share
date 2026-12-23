@@ -6,6 +6,8 @@ import { addDeniability, looksLikeStandardVolume, removeDeniability } from './de
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
 import { bundledBinaryPath, isWindows } from './platform.js'
 import { killTree } from './process-tree.js'
+import { trace } from './trace.js'
+import { missingPtyMessage, ptyCommand, ptyEnv } from './pty.js'
 
 export async function encryptWithPicocrypt(filePath, {
   binary,
@@ -165,9 +167,12 @@ function runWithPassword(command, args, spawnProcess, password, signal) {
     if (windows && !helper) {
       return reject(new Error('The Windows password helper (conpty-helper.exe) is missing. Reinstall Tunnel Share.'))
     }
+    const pty = windows ? null : ptyCommand(command, args)
+    if (!windows && !pty) return reject(new Error(missingPtyMessage()))
     const child = windows
       ? spawnProcess(helper, [command, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-      : spawnWithPrivateUmask(spawnProcess, 'script', ['-qec', [command, ...args].map(shellQuote).join(' '), '/dev/null'], {
+      : spawnWithPrivateUmask(spawnProcess, pty.file, pty.args, {
+          env: ptyEnv(),
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: true,
         })
@@ -222,12 +227,13 @@ function runWithPassword(command, args, spawnProcess, password, signal) {
       reject(new Error(error.code === 'ENOENT'
         ? (isWindows()
             ? 'The Windows password helper is missing. Reinstall Tunnel Share.'
-            : 'The script command from util-linux is required to enter a password.')
+            : missingPtyMessage())
         : `Could not start Picocrypt: ${error.message}`))
     })
     child.once('close', (code) => {
       cleanup()
       child.stdin.destroy()
+      if (code !== 0 && !cancelled) trace('picocrypt', `exit code ${code} via ${windows ? 'conpty-helper' : pty.file}: ${lastLines(output.replaceAll(password, '<password>'))}`)
       if (cancelled || signal?.aborted) return reject(new CancelledError('Picocrypt was cancelled.'))
       if (code === 0) return resolve()
       reject(new Error(lastLine(output.replaceAll(password, '')) || `Picocrypt exited with code ${code}.`))
@@ -244,12 +250,17 @@ function spawnWithPrivateUmask(spawnProcess, command, args, options) {
   }
 }
 
-function lastLine(output) {
-  return output.replaceAll(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean).at(-1)
+function outputLines(output) {
+  return output.replaceAll(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean)
 }
 
-function shellQuote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`
+function lastLine(output) {
+  return outputLines(output).at(-1)
+}
+
+function lastLines(output) {
+  // The terminal may echo what is typed at a prompt, so those lines stay out.
+  return outputLines(output).filter((line) => !/Password:|Confirm:/.test(line)).slice(-6).join(' | ')
 }
 
 function runInTerminal(command, args, spawnProcess, signal) {

@@ -1,13 +1,17 @@
 import input from '@inquirer/input'
-import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, open, rm, unlink } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { chmod, lstat, mkdtemp, open, rm, unlink } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { CancelledError } from '../lib/cancelled-error.js'
+import { linkOrCopy, moveToFreeName } from '../lib/free-name.js'
 import { sanitizeSharedFile } from '../lib/metadata/index.js'
 import { describeCleaningFailed } from '../lib/metadata/report.js'
 import { encryptWithPicocrypt } from '../lib/picocrypt.js'
 import { confirm } from './confirm.js'
 import { ensurePicocrypt } from './ensure-picocrypt.js'
+
+// Not the prefix of receive workspaces: those are recovered after a crash.
+const WORK_PREFIX = '.picocrypt-work-'
+const encrypting = new Set()
 
 export async function prepareSharedFile(filePath, {
   useEncryption,
@@ -37,6 +41,7 @@ export async function prepareSharedFile(filePath, {
 
   log(`\nPicocrypt: ${picocryptSummary({ paranoid, reedSolomon, deniability })}`)
   let cleaned
+  let workDirectory
   try {
     cleaned = await sanitize(filePath)
     if (cleaned.changed) log('Metadata removed.')
@@ -44,27 +49,36 @@ export async function prepareSharedFile(filePath, {
       log(`Warning: ${describeCleaningFailed([basename(filePath)])}`)
       onCleaningFailed([basename(filePath)])
     }
+    const ownName = `${filePath}.pcv`
+    // An encrypted copy from an earlier share, or one that another tab is still
+    // writing, is never touched: the new copy gets the next free name.
+    const taken = await exists(ownName) || encrypting.has(ownName)
     let encryptedPath
-    if (cleaned.changed) {
-      const targetPath = `${filePath}.pcv`
-      await assertOutputMissing(targetPath)
+    if (cleaned.changed || taken) {
+      if (!cleaned.changed) {
+        // Picocrypt always writes next to its input, so give it a private folder.
+        workDirectory = await mkdtemp(join(dirname(filePath), WORK_PREFIX))
+        cleaned = { ...cleaned, path: join(workDirectory, basename(filePath)) }
+        await linkOrCopy(filePath, cleaned.path)
+      }
       encryptedPath = await encrypt(cleaned.path, { binary, signal, password, paranoid, reedSolomon, deniability })
       if (signal?.aborted) {
         await unlink(encryptedPath).catch(() => {})
         throw new CancelledError('Encryption cancelled.')
       }
       try {
-        await moveEncryptedFile(encryptedPath, targetPath)
+        encryptedPath = await moveToFreeName(encryptedPath, dirname(filePath), basename(ownName))
+        await chmod(encryptedPath, 0o600)
       } catch (error) {
         await unlink(encryptedPath).catch(() => {})
         throw error
       }
-      encryptedPath = targetPath
     } else {
-      encryptedPath = await encrypt(filePath, { binary, signal, password, paranoid, reedSolomon, deniability })
-      if (signal?.aborted) {
-        await unlink(encryptedPath).catch(() => {})
-        throw new CancelledError('Encryption cancelled.')
+      encrypting.add(ownName)
+      try {
+        encryptedPath = await encrypt(filePath, { binary, signal, password, paranoid, reedSolomon, deniability })
+      } finally {
+        encrypting.delete(ownName)
       }
     }
 
@@ -85,6 +99,7 @@ export async function prepareSharedFile(filePath, {
 
     return encryptedPath
   } finally {
+    if (workDirectory) await rm(workDirectory, { recursive: true, force: true }).catch(() => {})
     if (cleaned?.tempDirectory) await rm(cleaned.tempDirectory, { recursive: true, force: true }).catch(() => {})
   }
 }
@@ -97,28 +112,11 @@ export function picocryptSummary({ paranoid, reedSolomon, deniability = false })
   return options.length ? options.join(' · ') : 'Standard encryption'
 }
 
-async function assertOutputMissing(outputPath) {
-  try {
-    await lstat(outputPath)
-  } catch (error) {
-    if (error.code === 'ENOENT') return
+function exists(path) {
+  return lstat(path).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false
     throw error
-  }
-  throw new Error(`Picocrypt output already exists: ${outputPath}`)
-}
-
-async function moveEncryptedFile(sourcePath, targetPath) {
-  let copied = false
-  try {
-    await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL)
-    copied = true
-    await chmod(targetPath, 0o600)
-  } catch (error) {
-    if (copied) await unlink(targetPath).catch(() => {})
-    if (error.code === 'EEXIST') throw new Error(`Picocrypt output already exists: ${targetPath}`)
-    throw error
-  }
-  await unlink(sourcePath).catch(() => {})
+  })
 }
 
 async function removeUnchangedFile(filePath, original, encryptedPath) {

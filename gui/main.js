@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, protocol, session, shell } from 'electron'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,22 +7,30 @@ import { stopTor, torStatus, useTor } from '../src/core/tor-session.js'
 import { diagnoseSandbox } from '../src/server/sandbox.js'
 import { DEFAULT_CONFIG, loadConfig } from '../src/lib/config.js'
 import { findCloudflaredBinary, getCloudflaredRelease } from '../src/lib/cloudflared-install.js'
-import { buildDiagnosticsReport, createDiagnosticsLog, writeDiagnosticsFile } from '../src/lib/diagnostics.js'
+import { buildDiagnosticsReport, createDiagnosticsLog, diagnosticsFileName, writeDiagnosticsFile } from '../src/lib/diagnostics.js'
 import { findPicocryptBinary, getPicocryptRelease } from '../src/lib/picocrypt-install.js'
+import { findOnPath } from '../src/lib/pty.js'
 import { findTorBinary } from '../src/lib/tor-install.js'
 import { bundledBinaryPath } from '../src/lib/platform.js'
 import { recoverReceiveWorkspaces } from '../src/lib/receive-file.js'
 import { getAppHome } from '../src/lib/managed-binary.js'
 import { generatePassword } from '../src/lib/password.js'
+import { collectSystemInfo } from '../src/lib/system-info.js'
+import { setTraceSink } from '../src/lib/trace.js'
 import { RELEASES_URL, UPDATE_API_URL, checkForUpdate } from '../src/lib/update-check.js'
 import { createController } from './controller.js'
 import { initialFilePaths } from './initial-file.js'
 import { notificationForEvent } from './notifications.js'
 import { isAllowedRequest } from './policy.js'
+import { createTabs } from './tabs.js'
 import { createTray } from './tray.js'
 
 const FILES = {
   '/': ['index.html', 'text/html'],
+  '/shell.js': ['shell.js', 'text/javascript'],
+  '/shortcuts.js': ['shortcuts.js', 'text/javascript'],
+  '/shell.css': ['shell.css', 'text/css'],
+  '/tab.html': ['tab.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
   '/app.css': ['app.css', 'text/css'],
   '/theme.css': ['../src/ui/theme.css', 'text/css'],
@@ -43,7 +51,8 @@ if (process.platform === 'win32') app.setAppUserModelId('com.meelcode.tunnel-sha
 const stateDirectory = join(getAppHome(), 'gui-state')
 mkdirSync(stateDirectory, { recursive: true, mode: 0o700 })
 app.setPath('userData', stateDirectory)
-if (!app.requestSingleInstanceLock()) app.quit()
+const primary = app.requestSingleInstanceLock()
+if (!primary) app.quit()
 
 let window
 let tray
@@ -53,6 +62,31 @@ let cleaned = false
 let cleaning
 const diagnosticsLog = createDiagnosticsLog()
 const appVersion = app.getVersion()
+setTraceSink((source, message) => diagnosticsLog.add('trace', `${source}: ${message}`))
+
+// A crash takes the log in memory with it, so its details are kept on disk for
+// the next diagnostics file. Ordinary errors and file names are never stored.
+const crashFile = join(stateDirectory, 'last-crash.log')
+const runningFile = join(stateDirectory, 'running')
+function recordCrash(context, error) {
+  diagnosticsLog.addError(context, error)
+  try {
+    const { at, message } = diagnosticsLog.entries().at(-1)
+    writeFileSync(crashFile, `${at} Tunnel Share ${appVersion}\n${message}\n`, { mode: 0o600 })
+  } catch {}
+}
+function readCrash() {
+  try {
+    return readFileSync(crashFile, 'utf8')
+  } catch {
+    return ''
+  }
+}
+process.on('uncaughtExceptionMonitor', (error) => recordCrash('uncaught exception', error))
+process.on('unhandledRejection', (error) => {
+  recordCrash('unhandled rejection', error)
+  console.error(error)
+})
 let updateInfo = {
   status: 'idle',
   currentVersion: appVersion,
@@ -124,7 +158,7 @@ function refreshUpdate() {
       checkedAt: Date.now(),
       error: error.message,
     }
-    diagnosticsLog.add('info', `Update check failed: ${error.message}`)
+    diagnosticsLog.addError('update check', error)
   }).finally(() => {
     updateCheckPromise = undefined
     broadcastUpdate()
@@ -139,21 +173,29 @@ function showWindow() {
   window.focus()
 }
 
-function notifyEvent(event) {
+function notifyEvent(tab, event) {
   if (!settings.notifications || !Notification.isSupported()) return
   const message = notificationForEvent(event)
   if (!message) return
   const notification = new Notification({ ...message, silent: false })
-  notification.on('click', showWindow)
+  notification.on('click', () => {
+    showWindow()
+    if (window && !window.isDestroyed()) window.webContents.send('activate-tab', tab)
+  })
   notification.show()
 }
 
-const controller = createController({
-  emit: (event) => {
-    diagnosticsLog.addEvent(event)
-    tray?.update(event)
-    notifyEvent(event)
-    if (window && !window.isDestroyed()) window.webContents.send('event', event)
+// Inspecting files does not depend on a tab.
+const controller = createController({ emit: () => {} })
+const tabs = createTabs({
+  torStatus,
+  stopTor,
+  onError: (tab, context, error) => diagnosticsLog.addError(context, error, tab),
+  emit: (tab, event) => {
+    diagnosticsLog.addEvent(event, tab)
+    tray?.update(tab, event)
+    notifyEvent(tab, event)
+    if (window && !window.isDestroyed()) window.webContents.send('event', tab, event)
   },
 })
 
@@ -183,12 +225,39 @@ async function collectTools() {
     const helper = bundledBinaryPath('conpty-helper', { platform: 'win32' })
     const info = helper ? await stat(helper).catch(() => null) : null
     tools['conpty-helper'] = info?.isFile() ? { found: true, path: helper, size: info.size } : { found: false, path: helper }
+  } else {
+    const terminal = findOnPath('script') ?? findOnPath('python3')
+    const info = terminal ? await stat(terminal).catch(() => null) : null
+    tools['password terminal'] = terminal ? { found: true, path: terminal, size: info?.size ?? null } : { found: false }
   }
   return tools
 }
 
+// Calls that fail before a transfer starts are visible only to the page.
+function handle(channel, listener) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return await listener(event, ...args)
+    } catch (error) {
+      diagnosticsLog.addError(channel, error)
+      throw error
+    }
+  })
+}
+
+app.on('child-process-gone', (event, { type, reason, exitCode, name }) => {
+  if (reason !== 'clean-exit') diagnosticsLog.add('error', `${name || type} process ended: ${reason} (exit code ${exitCode})`)
+})
+
 app.whenReady().then(async () => {
   diagnosticsLog.add('info', `Tunnel Share ${appVersion} starting on ${process.platform}/${process.arch}`)
+  if (!primary) return
+  try {
+    diagnosticsLog.add('warning', `The previous session (${readFileSync(runningFile, 'utf8')}) did not close normally`)
+  } catch {}
+  try {
+    writeFileSync(runningFile, new Date().toISOString(), { mode: 0o600 })
+  } catch {}
   settings = await loadConfig()
   updateInfo = { ...updateInfo, currentVersion: appVersion }
   diagnosticsLog.add('info', `Config loaded: ttl=${settings.ttlMinutes} notifications=${settings.notifications}`)
@@ -200,7 +269,7 @@ app.whenReady().then(async () => {
       title: 'Recovered files',
       body: recovered.map((path) => basename(path)).join(', '),
     }).show()
-  }).catch(() => {})
+  }).catch((error) => diagnosticsLog.addError('recovering received files', error))
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedRequest(details.url) }))
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
@@ -212,71 +281,84 @@ app.whenReady().then(async () => {
     return new Response(await readFile(new URL(entry[0], import.meta.url)), { headers: { 'Content-Type': entry[1] } })
   })
 
-  ipcMain.handle('choose-file', async () => {
+  handle('choose-file', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, { properties: ['openFile'] })
     return canceled || !filePaths.length ? null : controller.inspect(filePaths)
   })
-  ipcMain.handle('choose-files', async () => {
+  handle('choose-files', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, { properties: ['openFile', 'multiSelections'] })
     return canceled || !filePaths.length ? null : controller.inspect(filePaths)
   })
-  ipcMain.handle('choose-folder', async () => {
+  handle('choose-folder', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'multiSelections'] })
     return canceled || !filePaths.length ? null : controller.inspect(filePaths)
   })
-  ipcMain.handle('choose-volume', async () => {
+  handle('choose-volume', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {
       properties: ['openFile'],
       filters: [{ name: 'Encrypted files', extensions: ['pcv'] }],
     })
     return canceled || !filePaths.length ? null : controller.inspectVolume(filePaths[0])
   })
-  ipcMain.handle('inspect-volume', (event, path) => controller.inspectVolume(path))
-  ipcMain.handle('decrypt', (event, options) => controller.decryptLocal(options))
-  ipcMain.handle('inspect', (event, path) => controller.inspect(path))
-  ipcMain.handle('share', (event, options) => controller.share(options))
-  ipcMain.handle('receive', (event, options) => controller.receive({ ...options, downloadDirectory: defaultDownloadDirectory() }))
-  ipcMain.handle('diagnostics', () => sandboxDiagnostics())
-  ipcMain.handle('app-info', () => ({ version: appVersion, update: updateInfo }))
-  ipcMain.handle('open-update', async () => {
+  handle('inspect-volume', (event, path) => controller.inspectVolume(path))
+  handle('decrypt', (event, tab, options) => tabs.get(tab).decryptLocal(options))
+  handle('inspect', (event, path) => controller.inspect(path))
+  handle('share', (event, tab, options) => tabs.get(tab).share(options))
+  handle('receive', (event, tab, options) => tabs.get(tab).receive({ ...options, downloadDirectory: defaultDownloadDirectory() }))
+  handle('diagnostics', () => sandboxDiagnostics())
+  handle('app-info', () => ({ version: appVersion, update: updateInfo }))
+  handle('open-update', async () => {
     const url = /^https:\/\/github\.com\/meelcode\/tunnel-share\/releases\//.test(updateInfo.releaseUrl ?? '')
       ? updateInfo.releaseUrl
       : RELEASES_URL
     await shell.openExternal(url)
   })
-  ipcMain.handle('save-diagnostics', async () => {
-    diagnosticsLog.add('info', 'Saving diagnostics bundle')
+  handle('save-diagnostics', async () => {
+    const directory = settings.downloadDirectory ?? app.getPath('downloads')
+    const { canceled, filePath } = await dialog.showSaveDialog(window, {
+      title: 'Save diagnostics',
+      defaultPath: join(directory, diagnosticsFileName()),
+      filters: [{ name: 'Text', extensions: ['txt'] }],
+    })
+    if (canceled || !filePath) return null
     const sandbox = await sandboxDiagnostics()
     const tools = await collectTools()
-    const directory = settings.downloadDirectory ?? app.getPath('downloads')
     const report = buildDiagnosticsReport({
       appVersion,
       platform: process.platform,
       arch: process.arch,
       versions: process.versions,
       config: { ...settings, downloadDirectory: directory },
+      system: await collectSystemInfo({ downloadDirectory: directory, packaged: app.isPackaged }),
+      tabs: tabs.list(),
+      previousCrash: readCrash(),
       sandbox,
       tools,
       tor: torStatus(),
       logs: diagnosticsLog.entries(),
       generatedAt: new Date(),
     })
-    const path = await writeDiagnosticsFile({ directory, report })
-    diagnosticsLog.add('info', `Diagnostics saved: ${path}`)
-    return { path }
+    return { path: await writeDiagnosticsFile(filePath, report) }
   })
-  ipcMain.handle('stop', () => controller.stop())
-  ipcMain.handle('copy', (event, text) => clipboard.writeText(text))
-  ipcMain.handle('generate-password', () => generatePassword())
-  ipcMain.handle('config', () => settings)
-  ipcMain.handle('initial-file', () => {
+  handle('stop', (event, tab) => tabs.stop(tab))
+  handle('close-tab', async (event, tab) => {
+    await tabs.close(tab)
+    tray?.remove(tab)
+  })
+  handle('copy', (event, text) => clipboard.writeText(text))
+  handle('generate-password', () => generatePassword())
+  handle('config', () => settings)
+  handle('initial-file', () => {
     const paths = initialFilePaths({ argv: process.argv, appPath: app.getAppPath(), isPackaged: app.isPackaged })
-    return paths.length ? controller.inspect(paths).catch(() => null) : null
+    return paths.length ? controller.inspect(paths).catch((error) => {
+      diagnosticsLog.addError('opening files from the command line', error)
+      return null
+    }) : null
   })
 
   window = new BrowserWindow({
-    width: 440,
-    height: 680,
+    width: 480,
+    height: 720,
     minWidth: 380,
     minHeight: 560,
     title: 'Tunnel Share',
@@ -294,6 +376,14 @@ app.whenReady().then(async () => {
     },
   })
   window.removeMenu()
+  window.webContents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+    if (level === 'error' || level === 'warning') diagnosticsLog.add(level, `window: ${message} (${sourceId}:${lineNumber})`)
+  })
+  window.webContents.on('render-process-gone', (event, { reason, exitCode }) => {
+    if (reason !== 'clean-exit') recordCrash('window process', new Error(`${reason} (exit code ${exitCode})`))
+  })
+  window.webContents.on('did-fail-load', (event, code, description, url) => diagnosticsLog.add('error', `window: could not load ${url}: ${description} (${code})`))
+  window.on('unresponsive', () => diagnosticsLog.add('warning', 'window: not responding'))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.on('close', (event) => {
@@ -321,11 +411,13 @@ app.whenReady().then(async () => {
         quitting = true
         app.quit()
       },
-      onStop: () => controller.stop(),
+      onStop: (ids) => { for (const id of ids) tabs.stop(id) },
       onCopyLink: (link) => clipboard.writeText(link),
       onCheckUpdate: () => { refreshUpdate() },
     })
-  } catch {}
+  } catch (error) {
+    diagnosticsLog.addError('tray', error)
+  }
   if (settings.checkForUpdates !== false) refreshUpdate()
 })
 
@@ -335,7 +427,7 @@ app.on('second-instance', (event, commandLine, workingDirectory) => {
   if (!paths.length) return
   controller.inspect(paths).then((file) => {
     if (window && !window.isDestroyed()) window.webContents.send('open-file', file)
-  }).catch(() => {})
+  }).catch((error) => diagnosticsLog.addError('opening files from another window', error))
 })
 
 app.on('before-quit', (event) => {
@@ -344,8 +436,9 @@ app.on('before-quit', (event) => {
   if (cleaning) return
   diagnosticsLog.add('info', 'Quitting and cleaning up')
   quitting = true
-  cleaning = Promise.allSettled([controller.stop(), stopTor()]).then(() => {
+  cleaning = Promise.allSettled([tabs.stopAll(), stopTor()]).then(() => {
     cleaned = true
+    if (primary) rmSync(runningFile, { force: true })
     tray?.destroy()
     app.quit()
   })

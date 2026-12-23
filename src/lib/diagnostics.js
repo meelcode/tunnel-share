@@ -1,11 +1,33 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { chmod, writeFile } from 'node:fs/promises'
 import { homedir, release as osRelease, type as osType, version as osVersion } from 'node:os'
-import { join } from 'node:path'
 
 const SHARE_LINK = /https?:\/\/[^\s"'<>]+\/(?:share|download)\/[a-f0-9]{64}/gi
 const ONION_LINK = /http:\/\/[a-z2-7]{56}\.onion\/[^\s"'<>]*/gi
 const ONION_HOST = /\b[a-z2-7]{56}\.onion\b/gi
+const TUNNEL_HOST = /\b[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com\b/gi
+const WINDOWS_USER_ID = /\bS-1-5-21-[\d-]+/g
+// Loopback addresses stay readable, and so do versions such as 0.4.9.14.
+const IPV4 = /(?<![\d.])(?!0\.|127\.)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.]*\d)/g
+const IPV6 = /(?<![\w:.])(?=[0-9a-f:]*::|(?:[0-9a-f]{1,4}:){7})(?!::1(?![\w:]))[0-9a-f:]*:[0-9a-f:]*[0-9a-f](?:%\w+)?/gi
 const MAX_LOG_MESSAGE = 700
+const MAX_ERROR_MESSAGE = 4_000
+
+/** Name, code, message and stack of an error and everything that caused it. */
+export function describeError(error) {
+  const parts = []
+  const seen = new Set()
+  for (let current = error; current !== undefined && current !== null && !seen.has(current) && parts.length < 5; current = current.cause) {
+    seen.add(current)
+    if (typeof current !== 'object') {
+      parts.push(String(current))
+      break
+    }
+    const title = `${current.name ?? 'Error'}${current.code === undefined ? '' : ` [${current.code}]`}: ${current.message ?? ''}`
+    const frames = String(current.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)).slice(0, 12)
+    parts.push([title, ...frames.map((line) => `    ${line.trim()}`)].join('\n'))
+  }
+  return parts.join('\n  caused by ') || 'Unknown error'
+}
 
 function pathVariants(root) {
   if (!root || root.length < 3) return []
@@ -14,6 +36,8 @@ function pathVariants(root) {
     root.replaceAll('\\', '/'),
     root.replaceAll('/', '\\'),
     root.replaceAll('\\', '\\\\'),
+    // Stack traces contain file URLs, where other alphabets are encoded.
+    encodeURI(root.replaceAll('\\', '/')),
   ])]
 }
 
@@ -55,6 +79,10 @@ export function redactDiagnosticText(value, { env = process.env, home = homedir(
     .replace(ONION_LINK, '<onion-link>')
     .replace(SHARE_LINK, '<share-link>')
     .replace(ONION_HOST, '<onion-host>')
+    .replace(TUNNEL_HOST, '<tunnel-host>')
+    .replace(WINDOWS_USER_ID, '<windows-user-id>')
+    .replace(IPV4, '<ip>')
+    .replace(IPV6, '<ip>')
     .replace(/\/share\/[a-f0-9]{64}/gi, '/share/<token>')
     .replace(/\/download\/[a-f0-9]{64}/gi, '/download/<token>')
     .replace(/\/ack\/[a-f0-9]{64}/gi, '/ack/<token>')
@@ -73,36 +101,36 @@ export function redactDiagnosticValue(value, redact) {
   return value
 }
 
-export function createDiagnosticsLog({ limit = 300, now = () => new Date(), env = process.env, home = homedir() } = {}) {
+export function createDiagnosticsLog({ limit = 1_000, now = () => new Date(), env = process.env, home = homedir() } = {}) {
   const entries = []
-  let lastShareProgress = -1
-  let lastReceiveProgress = -1
+  // Tabs run in parallel, so progress is thinned out for each of them.
+  const lastProgress = new Map()
   let lastEventMessage
   const redact = (value) => redactDiagnosticText(value, { env, home })
-  const push = (level, message) => {
+  const push = (level, message, maximum = MAX_LOG_MESSAGE) => {
     entries.push({
       at: now().toISOString(),
       level,
-      message: redact(message).slice(0, MAX_LOG_MESSAGE),
+      message: redact(message).slice(0, maximum),
     })
     while (entries.length > limit) entries.shift()
   }
-  const summarizeEvent = (event) => {
+  const summarizeEvent = (event, tab) => {
+    const key = `${tab}:${event.type.startsWith('receive') ? 'receive' : 'share'}`
     switch (event.type) {
       case 'progress':
       case 'receive-progress': {
         const ratio = Number(event.ratio) || 0
-        const last = event.type === 'progress' ? lastShareProgress : lastReceiveProgress
+        const last = lastProgress.get(key) ?? -1
         if (ratio < 1 && ratio >= last && ratio - last < 0.1) return null
-        if (event.type === 'progress') lastShareProgress = ratio
-        else lastReceiveProgress = ratio
+        lastProgress.set(key, ratio)
         return { type: event.type, ratio: Math.round(ratio * 100) / 100 }
       }
       case 'packets':
       case 'receive-packets':
         return null
       case 'ready': {
-        lastShareProgress = -1
+        lastProgress.delete(key)
         const link = String(event.link ?? '')
         const linkKind = /^http:\/\/[a-z2-7]{56}\.onion\//i.test(link)
           ? 'tor-onion'
@@ -124,7 +152,7 @@ export function createDiagnosticsLog({ limit = 300, now = () => new Date(), env 
       case 'receive-step':
         return { type: event.type, step: event.step, state: event.state, detail: event.detail || undefined }
       case 'receive-file':
-        lastReceiveProgress = -1
+        lastProgress.delete(key)
         return { type: 'receive-file', name: event.name, sizeText: event.sizeText, encrypted: Boolean(event.encrypted) }
       case 'received':
         return {
@@ -136,7 +164,7 @@ export function createDiagnosticsLog({ limit = 300, now = () => new Date(), env 
           path: event.path,
         }
       case 'receive-password':
-        lastReceiveProgress = -1
+        lastProgress.delete(key)
         return { type: 'receive-password', name: event.name, sizeText: event.sizeText }
       case 'finished':
         return { type: 'finished', outcome: event.outcome }
@@ -154,11 +182,14 @@ export function createDiagnosticsLog({ limit = 300, now = () => new Date(), env 
     add(level, message) {
       push(level, message)
     },
-    addEvent(event) {
+    addError(context, error, tab = '') {
+      push('error', `${tab ? `${tab}: ` : ''}${context}: ${describeError(error)}`, MAX_ERROR_MESSAGE)
+    },
+    addEvent(event, tab = '') {
       if (!event?.type) return
-      const summary = summarizeEvent(event)
+      const summary = summarizeEvent(event, tab)
       if (!summary) return
-      const message = JSON.stringify(redactDiagnosticValue(summary, redact))
+      const message = JSON.stringify(redactDiagnosticValue(tab ? { tab, ...summary } : summary, redact))
       if (message === lastEventMessage) return
       lastEventMessage = message
       push('event', message)
@@ -176,6 +207,9 @@ export function buildDiagnosticsReport({
   os = { type: osType(), release: osRelease(), version: osVersion() },
   versions = process.versions,
   config = {},
+  system = {},
+  tabs = [],
+  previousCrash = '',
   sandbox = {},
   tools = {},
   tor = {},
@@ -197,6 +231,7 @@ export function buildDiagnosticsReport({
     `Platform: ${safe(platform)} ${safe(arch)}`,
     `OS: ${safe(os.type)} ${safe(os.release)} (${safe(os.version)})`,
     `Runtime: Electron ${safe(versions.electron)} · Chrome ${safe(versions.chrome)} · Node ${safe(versions.node)} · V8 ${safe(versions.v8)}`,
+    ...Object.entries(system).map(([name, value]) => `${name}: ${safe(value)}`),
     '',
     '[Config]',
     `ttlMinutes: ${safe(config.ttlMinutes)}`,
@@ -229,34 +264,32 @@ export function buildDiagnosticsReport({
       lines.push(`${name}: not found${info?.error ? ` · ${safe(info.error)}` : ''}`)
     }
   }
-  lines.push('', '[Recent log]')
+  lines.push('', '[Open tabs]')
+  if (!tabs.length) lines.push('(none used yet)')
+  for (const { id, busy } of tabs) lines.push(`${id}: ${busy ? 'busy' : 'idle'}`)
+  if (previousCrash) lines.push('', '[Previous crash]', redact(previousCrash.trim()))
+  const errors = logs.filter((entry) => entry.level === 'error')
+  lines.push('', '[Errors]')
+  if (!errors.length) lines.push('(none in this session)')
+  for (const entry of errors) lines.push(`${entry.at ?? ''} ${redact(entry.message ?? '')}`)
+  lines.push('', '[Log]')
   if (!logs.length) lines.push('(empty)')
   for (const entry of logs) {
     if (typeof entry === 'string') lines.push(redact(entry))
-    else lines.push(`${entry.at ?? ''} [${entry.level ?? 'info'}] ${redact(entry.message ?? '')}`)
+    else lines.push(`${entry.at ?? ''} [${entry.level ?? 'info'}] ${entry.level === 'error' ? `${redact(entry.message ?? '').split('\n')[0]} (details in [Errors])` : redact(entry.message ?? '')}`)
   }
   return `${lines.join('\n')}\n`
 }
 
-export async function writeDiagnosticsFile({
-  directory,
-  report,
-  now = new Date(),
-  mkdirImpl = mkdir,
-  writeFileImpl = writeFile,
-} = {}) {
-  if (!directory) throw new Error('A diagnostics directory is required.')
-  await mkdirImpl(directory, { recursive: true, mode: 0o700 })
+export function diagnosticsFileName(now = new Date()) {
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
-  for (let index = 0; index < 100; index += 1) {
-    const suffix = index === 0 ? '' : `-${index + 1}`
-    const path = join(directory, `tunnel-share-diagnostics-${stamp}${suffix}.txt`)
-    try {
-      await writeFileImpl(path, report, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-      return path
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-    }
-  }
-  throw new Error('Could not allocate a unique diagnostics file name.')
+  return `tunnel-share-diagnostics-${stamp}.txt`
+}
+
+export async function writeDiagnosticsFile(path, report, { writeFileImpl = writeFile, chmodImpl = chmod } = {}) {
+  if (!path) throw new Error('A diagnostics file path is required.')
+  await writeFileImpl(path, report, { encoding: 'utf8', mode: 0o600 })
+  // The save dialog may have picked an existing file with wider permissions.
+  await chmodImpl(path, 0o600).catch(() => {})
+  return path
 }

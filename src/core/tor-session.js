@@ -11,6 +11,7 @@ import { startTor } from '../server/tor.js'
 let current
 let cancel
 let currentState
+const progressListeners = new Set()
 
 export function torStatus() {
   if (!current) return { state: 'stopped' }
@@ -19,10 +20,15 @@ export function torStatus() {
 }
 
 export function useTor({ onProgress = () => {}, ensure = ensureTor, launch = startTor } = {}) {
+  // Several tabs can wait for the same connection; each one shows its progress.
+  if (!current || currentState?.state !== 'connected') progressListeners.add(onProgress)
   if (!current) {
     const controller = new AbortController()
     cancel = controller
-    const promise = open({ onProgress, ensure, launch, signal: controller.signal }).then((tor) => {
+    const reportProgress = (progress) => {
+      for (const listener of progressListeners) listener(progress)
+    }
+    const promise = open({ onProgress: reportProgress, ensure, launch, signal: controller.signal }).then((tor) => {
       if (current === promise) {
         currentState = {
           state: 'connected',
@@ -42,6 +48,9 @@ export function useTor({ onProgress = () => {}, ensure = ensureTor, launch = sta
     }
     current = promise
     currentState = { state: 'connecting' }
+    promise.catch(() => {}).then(() => {
+      if (!current || current === promise) progressListeners.clear()
+    })
     promise.then((tor) => {
       tor.closed?.then(reset, reset)
     }, reset)

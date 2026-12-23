@@ -4,6 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, win32 } from 'n
 import { CancelledError } from './cancelled-error.js'
 import { estimateTransfer } from './estimate.js'
 import { formatBytes } from './format-bytes.js'
+import { moveToFreeName } from './free-name.js'
 import { MAX_SANITIZE_BYTES, sanitizeSharedFile } from './metadata/index.js'
 import { createMetadataReport } from './metadata/report.js'
 import { isWindows } from './platform.js'
@@ -388,29 +389,22 @@ export async function createShareArchive(selection, {
 export async function persistEncryptedArchive(archive, encryptedPath, {
   copyFileImpl = copyFile,
   chmodImpl = chmod,
-  lstatImpl = lstat,
   unlinkImpl = unlink,
 } = {}) {
   const first = archive.selection?.topLevel?.[0]
   if (!first) throw new Error('No selected files or folders to preserve the archive next to.')
-  const target = join(dirname(first.path), `${archive.name}.pcv`)
-  try {
-    await lstatImpl(target)
-    throw new Error(`Picocrypt output already exists: ${target}`)
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
-  let copied = false
-  try {
-    await copyFileImpl(encryptedPath, target, constants.COPYFILE_EXCL)
-    copied = true
-    await chmodImpl(target, 0o600)
-    return target
-  } catch (error) {
-    if (copied) await unlinkImpl(target).catch(() => {})
-    if (error.code === 'EEXIST') throw new Error(`Picocrypt output already exists: ${target}`)
-    throw error
-  }
+  // An archive from an earlier share keeps its name; this one gets a number.
+  return moveToFreeName(encryptedPath, dirname(first.path), `${archive.name}.pcv`, {
+    move: async (source, target) => {
+      await copyFileImpl(source, target, constants.COPYFILE_EXCL)
+      try {
+        await chmodImpl(target, 0o600)
+      } catch (error) {
+        await unlinkImpl(target).catch(() => {})
+        throw error
+      }
+    },
+  })
 }
 
 export async function removeShareSelection(archive, encryptedPath, {

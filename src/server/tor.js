@@ -5,6 +5,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { executableName, isWindows } from '../lib/platform.js'
 import { killChildTree } from '../lib/process-tree.js'
+import { trace } from '../lib/trace.js'
 
 const STALL_TIMEOUT_MS = 30_000
 const DIRECT_BOOTSTRAP_TIMEOUT_MS = 180_000
@@ -188,6 +189,7 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, sock
     child.once('close', (code) => fail(`Tor exited with code ${code}.`))
     child.stdout.on('data', (chunk) => {
       output = `${output}${chunk}`.slice(-8_192)
+      trace('tor', chunk)
       const current = Math.max(0, ...[...output.matchAll(BOOTSTRAP)].map((match) => Number(match[1])))
       if (current > percent) {
         percent = current

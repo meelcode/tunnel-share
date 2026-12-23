@@ -1,6 +1,7 @@
 :root {
   color-scheme: light dark;
   --bg: #f3f1ea;
+  --bar: #e3dfd3;
   --surface: #fbfaf6;
   --surface-2: #f7f5ee;
   --text: #1c1b19;
@@ -15,6 +16,7 @@
   --danger: #a3402e;
   --danger-soft: #f4e2dd;
   --warning: #a8741a;
+  --onion: #7b4a9e;
   --radius: 14px;
   --shadow: 0 18px 45px -30px rgba(28, 27, 25, .45), 0 2px 8px rgba(28, 27, 25, .05);
   --sans: "Inter", "Avenir Next", "Noto Sans", "Adwaita Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -24,6 +26,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #151514;
+    --bar: #0b0c0b;
     --surface: #1d1d1a;
     --surface-2: #191916;
     --text: #efeee7;
@@ -38,6 +41,7 @@
     --danger: #e0806b;
     --danger-soft: #2f1e19;
     --warning: #d9a441;
+    --onion: #b88ad8;
     --shadow: 0 20px 50px -32px rgba(0, 0, 0, .75), 0 2px 10px rgba(0, 0, 0, .25);
   }
 }

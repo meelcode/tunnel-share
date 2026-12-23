@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, extname, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { CancelledError } from './cancelled-error.js'
 import { formatBytes } from './format-bytes.js'
+import { moveWithoutReplacing, numberedName } from './free-name.js'
 import { hashFile } from './hash-file.js'
 import { PACKET_SIZE, createPacketCounter, createPacketizer, receiverPackets } from './packet-stats.js'
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
@@ -398,24 +398,4 @@ function downloadStatusError(status) {
   if (status === 410) return new Error('The share has expired or its download was already used.')
   if (status >= 300 && status < 400) return new Error('The download redirected unexpectedly and was refused.')
   return new Error(`The download failed with HTTP ${status}.`)
-}
-
-function numberedName(name, index) {
-  if (index === 0) return name
-  const volumeSuffix = name.toLowerCase().endsWith('.pcv') ? name.slice(-4) : ''
-  const stem = volumeSuffix ? name.slice(0, -4) : name
-  const extension = extname(stem)
-  const base = extension ? stem.slice(0, -extension.length) : stem
-  return `${base} (${index})${extension}${volumeSuffix}`
-}
-
-async function moveWithoutReplacing(source, target) {
-  try {
-    await link(source, target)
-    await unlink(source)
-  } catch (error) {
-    if (!['EPERM', 'EOPNOTSUPP', 'EXDEV', 'EACCES', 'ENOTSUP', 'EINVAL', 'ENOSYS'].includes(error.code)) throw error
-    await copyFile(source, target, constants.COPYFILE_EXCL)
-    await unlink(source)
-  }
 }

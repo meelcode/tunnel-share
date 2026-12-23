@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { CancelledError } from '../lib/cancelled-error.js'
 import { isWindows } from '../lib/platform.js'
 import { killChildTree, killTree, killTreeOnExit } from '../lib/process-tree.js'
+import { trace } from '../lib/trace.js'
 import { registerQuickTunnel } from './quick-tunnel.js'
 import { NOT_ISOLATED_EXIT_CODE } from './sandbox.js'
 
@@ -137,6 +138,7 @@ async function startEdge({
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     windowsHide: windows,
   })
+  child.stderr?.on('data', (chunk) => trace('cloudflared', chunk))
   const killOnExit = windows
     ? () => {
         killTreeOnExit(pidFile)()

@@ -121,6 +121,8 @@ rpm:
     - libuuid
     - tor
     - bubblewrap
+    # Fedora ships it in util-linux-script; needed to pass passwords to Picocrypt.
+    - /usr/bin/script
     - libappindicator-gtk3
 appImage:
   artifactName: Tunnel-Share-${version}-${arch}.${ext}

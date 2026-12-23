@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CancelledError } from '../lib/cancelled-error.js'
 import { localIpcPath } from '../lib/platform.js'
+import { trace } from '../lib/trace.js'
 import { normalizeTransport } from '../lib/transport.js'
 import { sanitizeSharedFile } from '../lib/metadata/index.js'
 import { startFileServer } from '../server/file-server.js'
@@ -210,6 +211,7 @@ export async function waitUntilHiddenServiceReachable({
     } catch (error) {
       if (signal?.aborted) throw new CancelledError('Session cancelled.')
       lastError = error
+      trace('onion-check', `attempt ${attempt}: ${error.cause?.message ?? error.message}`)
     } finally {
       fetchImpl.close().catch(() => {})
     }

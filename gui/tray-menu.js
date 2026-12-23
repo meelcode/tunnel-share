@@ -48,8 +48,10 @@ export function trayMenuTemplate(state, {
   return [
     { label: state.status, enabled: false },
     { label: 'Show window', click: onShow },
-    { label: 'Copy link', enabled: Boolean(state.link), click: () => onCopyLink(state.link) },
-    { label: 'Stop sharing', enabled: state.sharing, click: onStop },
+    state.links?.length
+      ? { label: 'Copy link', submenu: state.links.map(({ name, link }) => ({ label: name || link, click: () => onCopyLink(link) })) }
+      : { label: 'Copy link', enabled: Boolean(state.link), click: () => onCopyLink(state.link) },
+    { label: state.links?.length ? 'Stop all sharing' : 'Stop sharing', enabled: state.sharing, click: onStop },
     { type: 'separator' },
     ...updateItems,
     ...PROJECT_LINKS.map(({ label, url }) => ({ label, click: () => onOpenLink(url) })),

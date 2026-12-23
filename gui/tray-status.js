@@ -15,6 +15,20 @@ const RECEIVE_STEPS = {
   save: 'Saving',
 }
 
+/** Folds the states of all tabs into one tray menu. */
+export function combineTrayStates(states) {
+  const list = [...states]
+  const sharing = list.filter((state) => state.sharing)
+  const latest = list.at(-1) ?? { status: 'Ready', sharing: false, link: null }
+  if (sharing.length < 2) return { ...(sharing[0] ?? latest), links: [] }
+  return {
+    status: `${sharing.length} links active`,
+    sharing: true,
+    link: null,
+    links: sharing.filter((state) => state.link).map(({ name, link }) => ({ name, link })),
+  }
+}
+
 export function trayStateForEvent(state, event) {
   if (event.type === 'step') return { status: SHARE_STEPS[event.step] ?? 'Preparing to share', sharing: false, link: null }
   if (event.type === 'receive-step') return { status: RECEIVE_STEPS[event.step] ?? 'Receiving', sharing: false, link: null }

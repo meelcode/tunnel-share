@@ -90,6 +90,7 @@ export function describeOutcome(result) {
 
 export function createController({
   emit,
+  onError = () => {},
   resolvePath = resolveSharedFile,
   statFile = stat,
   sandboxCheck = requireSandbox,
@@ -131,6 +132,15 @@ export function createController({
       finish()
     }
   }
+  // Tor is shared with other tabs, so a cancelled transfer stops waiting for it
+  // instead of relying on the connection being torn down.
+  const connect = (options, signal) => new Promise((resolve, reject) => {
+    const cancel = () => reject(new CancelledError('Cancelled.'))
+    if (signal.aborted) return cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    Promise.resolve(connectTor(options)).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', cancel))
+  })
   const step = (name, state, detail) => emit({ type: 'step', step: name, state, ...(detail === undefined ? {} : { detail }) })
   const receiveStep = (name, state, detail) => emit({ type: 'receive-step', step: name, state, ...(detail === undefined ? {} : { detail }) })
   const exists = (file) => statFile(file).then(() => true, () => false)
@@ -252,11 +262,11 @@ export function createController({
         if (signal.aborted) throw new CancelledError('Link creation cancelled.')
         step('tor', 'active')
         let torConnecting = true
-        const tor = await connectTor({
+        const tor = await connect({
           onProgress: ({ percent, bridges }) => {
             if (torConnecting) step('tor', 'active', `${bridges ? 'bridges ' : ''}${percent}%`)
           },
-        })
+        }, signal)
         torConnecting = false
         if (signal.aborted) throw new CancelledError('Link creation cancelled.')
         step('tor', 'done', tor.bridges ? 'via bridges' : '')
@@ -384,11 +394,12 @@ export function createController({
         if (signal.aborted || error.name === 'CancelledError' || error.code === 'TOR_CANCELLED') {
           emit({ type: 'cancelled' })
         } else {
+          onError('share', error)
           emit({ type: 'error', message: friendlyError(error) })
         }
       } finally {
         try {
-          await archiveWorkspace?.cleanup().catch(() => {})
+          await archiveWorkspace?.cleanup().catch((error) => onError('archive cleanup', error))
         } finally {
           finish()
           session = undefined
@@ -418,11 +429,11 @@ export function createController({
 
         receiveStep('tor', 'active')
         let torConnecting = true
-        const tor = await connectTor({
+        const tor = await connect({
           onProgress: ({ percent, bridges }) => {
             if (torConnecting) receiveStep('tor', 'active', `${bridges ? 'bridges ' : ''}${percent}%`)
           },
-        })
+        }, signal)
         torConnecting = false
         if (signal.aborted) throw new CancelledError('Download cancelled.')
         receiveStep('tor', 'done', tor.bridges ? 'via bridges' : '')
@@ -542,6 +553,7 @@ export function createController({
         if (signal.aborted || error.name === 'CancelledError' || error.code === 'TOR_CANCELLED') {
           emit({ type: 'receive-cancelled', ...(keptPath === undefined ? {} : { keptPath }), ...kept })
         } else {
+          onError('receive', error)
           const phase = decryptionComplete ? 'save' : 'decrypt'
           emit({
             type: 'receive-error',
@@ -580,7 +592,7 @@ export function createController({
         if (signal.aborted) throw new CancelledError('Decryption cancelled.')
         receiveStep('tools', 'active')
         // Tor is needed only when Picocrypt still has to be downloaded.
-        const picocrypt = await tool(ensureDecryption, () => connectTor({}), signal, receiveStep)
+        const picocrypt = await tool(ensureDecryption, () => connect({}, signal), signal, receiveStep)
         if (signal.aborted) throw new CancelledError('Decryption cancelled.')
         receiveStep('tools', 'done', '')
         receiveStep('decrypt', 'active')
@@ -596,6 +608,7 @@ export function createController({
       } catch (error) {
         if (signal.aborted || error.name === 'CancelledError' || error.code === 'TOR_CANCELLED') emit({ type: 'decrypt-cancelled' })
         else {
+          onError('decrypt', error)
           const message = /output already exists/.test(error.message)
             ? `${basename(path).slice(0, -4)} already exists in this folder. Move or rename it, then try again.`
             : friendlyError(error)
@@ -605,6 +618,8 @@ export function createController({
         finish()
       }
     },
+
+    isBusy: () => Boolean(active),
 
     async stop() {
       if (session) return session.stop()
