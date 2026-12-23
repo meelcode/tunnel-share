@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CancelledError } from '../lib/cancelled-error.js'
 import { connectTorControl } from '../lib/tor-control.js'
+import { trace } from '../lib/trace.js'
 
 export async function startHiddenService({
   tor,
@@ -76,5 +77,19 @@ export async function startHiddenService({
     if (signal?.aborted || error.code === 'TOR_CANCELLED') throw new CancelledError('Link creation cancelled.')
     if (/Tor control/.test(error.message ?? '')) throw error
     throw new Error(`Tor control: ${error.message}`)
+  }
+}
+
+/** Makes Tor look up an onion address again. Best effort: the connection attempt itself reports failures. */
+export async function refreshOnionDescriptor({ control: info, hostname, readCookie = readFile, connectControl = connectTorControl }) {
+  let control
+  try {
+    control = await connectControl({ host: info.host ?? '127.0.0.1', port: info.port, cookie: await readCookie(info.cookieFile) })
+    await control.fetchDescriptor(hostname.toLowerCase().replace(/\.onion$/, ''))
+    trace('onion-check', 'no connection yet, asked Tor to look up the address again')
+  } catch (error) {
+    trace('onion-check', `could not repeat the lookup: ${error.message}`)
+  } finally {
+    control?.close()
   }
 }

@@ -20,6 +20,8 @@ export function createTorFetch({
   connectSocks = socksConnect,
   connectTlsImpl = connectTls,
   connectTimeoutMs = 90_000,
+  refreshOnion,
+  onionRefreshMs = 8_000,
 } = {}) {
   const pendingCancels = new Set()
   const openConnection = ({ options, tls = false, servername, callback }) => {
@@ -28,12 +30,14 @@ export function createTorFetch({
     let settled = false
     let activeSocket = null
     let timer
+    let refreshTimer
     const cleanup = () => {
       pendingCancels.delete(cancel)
       if (timer) {
         clearTimeout(timer)
         timer = undefined
       }
+      clearInterval(refreshTimer)
     }
     const cancel = () => {
       if (settled) return
@@ -75,6 +79,12 @@ export function createTorFetch({
       fail(error)
     }, connectTimeoutMs)
     timer.unref?.()
+    // Tor can lose the circuit of a descriptor lookup without noticing, and then
+    // every connection to that onion address waits for it. Asking again helps.
+    if (refreshOnion && isOnionHost(options.host)) {
+      refreshTimer = setInterval(() => refreshOnion(options.host), onionRefreshMs)
+      refreshTimer.unref?.()
+    }
     connectSocks({ ...options, signal: controller.signal }).then((socket) => {
       if (settled) {
         socket.destroy()

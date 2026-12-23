@@ -37,6 +37,7 @@ const ERRORS = [
   [/Tor-only sharing is unavailable|Tor control|hidden service/i, 'Could not publish a Tor-only link. Check Tor and try again.'],
   [/Tor could not reach [^\s]*\.onion/i, 'Could not reach the Tor-only share through Tor. The link may have expired or the sender went offline.'],
   [/Tor could not connect|Tor exited|Could not start Tor/, 'Could not connect to the Tor network, even through bridges. Check your internet connection and try again.'],
+  [/has not published the new tunnel hostname/, 'Cloudflare is not publishing new links right now. Try again and choose “Tor only”, or wait and retry later.'],
   [/Tor could not reach|did not become reachable through Tor|could not reach Cloudflare through Tor|did not create a tunnel/, 'Cloudflare did not answer through Tor in time. Try again in a minute.'],
   [/downloaded file failed its SHA-256/, 'The received file failed its integrity check and was deleted. Ask the sender for a new link.'],
   [/invalid SHA-256/, 'The server provided an invalid checksum, so the download was stopped.'],

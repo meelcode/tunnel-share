@@ -2,9 +2,14 @@
   <img src="https://raw.githubusercontent.com/meelcode/tunnel-share/v{{VERSION}}/docs/release-banner-0.3.png" alt="Tunnel Share {{VERSION}}: several shares in one window" width="100%">
 </div>
 
-Tunnel Share {{VERSION}} fixes two problems found in 0.3.0. If you are coming from 0.2.0, everything new in 0.3 is listed below.
+Tunnel Share {{VERSION}} fixes Tor-only links that sometimes hung. If you are coming from 0.2.0, everything new in 0.3 is listed below.
 
 ## Fixed in {{VERSION}}
+
+- **Tor-only links that hung:** creating a link sometimes stalled for 90 seconds and failed, because Tor kept waiting for a lost address lookup. Tunnel Share now repeats the lookup after 8 seconds, both when creating a link and when receiving.
+- **Cloudflare delays:** when Cloudflare is slow to publish a new link, the app now says so and suggests **Tor only**.
+
+## Fixed in 0.3.1
 
 - **Slow Tor-only transfers:** the sender now waits up to two minutes for the recipient to receive the last bytes. It used to report "File delivered" after 15 seconds, even if the download was still running.
 - **Ubuntu 24.04:** the `.deb` now asks for the right sound library. On minimal systems the app could fail to start.

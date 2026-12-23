@@ -7,6 +7,7 @@ import { getAppHome } from '../lib/managed-binary.js'
 import { isWindows } from '../lib/platform.js'
 import { createTorFetch } from '../lib/tor-agent.js'
 import { startTor } from '../server/tor.js'
+import { refreshOnionDescriptor } from '../server/tor-onion.js'
 
 let current
 let cancel
@@ -275,20 +276,22 @@ async function open({ onProgress, ensure, launch, signal }) {
       await rm(runDirectory, { recursive: true, force: true })
     })()
     tor.closed?.then(stop, stop).catch(() => {})
+    const control = tor.controlPort && tor.controlCookieFile
+      ? { host: '127.0.0.1', port: tor.controlPort, cookieFile: tor.controlCookieFile }
+      : null
     return {
       socketPath: tor.socketPath,
       socksHost: tor.socksHost,
       socksPort: tor.socksPort,
       bridges: tor.bridges,
       closed: tor.closed,
-      ...(tor.controlPort && tor.controlCookieFile ? {
-        control: { host: '127.0.0.1', port: tor.controlPort, cookieFile: tor.controlCookieFile },
-      } : {}),
+      ...(control ? { control } : {}),
       fetch: (isolation, options = {}) => createTorFetch({
         socketPath: tor.socketPath,
         socksHost: tor.socksHost,
         socksPort: tor.socksPort,
         isolation,
+        ...(control ? { refreshOnion: (hostname) => refreshOnionDescriptor({ control, hostname }) } : {}),
         ...options,
       }),
       stop,

@@ -216,6 +216,12 @@ export async function connectTorControl({
       }
       await send(`DEL_ONION ${serviceId}`)
     },
+    async fetchDescriptor(serviceId) {
+      if (typeof serviceId !== 'string' || !/^[a-z2-7]{56}$/.test(serviceId)) {
+        throw new Error('Tor hidden service ID is invalid.')
+      }
+      await send(`HSFETCH ${serviceId}`)
+    },
     close,
   }
 }
