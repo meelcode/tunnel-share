@@ -2,9 +2,14 @@
   <img src="https://raw.githubusercontent.com/meelcode/tunnel-share/v{{VERSION}}/docs/release-banner-0.3.png" alt="Tunnel Share {{VERSION}}: several shares in one window" width="100%">
 </div>
 
-Tunnel Share {{VERSION}} runs several transfers side by side, has a clearer window, and fixes password encryption on Linux systems where it failed.
+Tunnel Share {{VERSION}} fixes two problems found in 0.3.0. If you are coming from 0.2.0, everything new in 0.3 is listed below.
 
-## Highlights
+## Fixed in {{VERSION}}
+
+- **Slow Tor-only transfers:** the sender now waits up to two minutes for the recipient to receive the last bytes. It used to report "File delivered" after 15 seconds, even if the download was still running.
+- **Ubuntu 24.04:** the `.deb` now asks for the right sound library. On minimal systems the app could fail to start.
+
+## New in 0.3
 
 **Tabs.** Send, receive and decrypt at the same time. Each tab has its own link and progress, and all of them share one Tor connection. Open one with **+** or `Ctrl+T`, close it with `Ctrl+W`.
 
