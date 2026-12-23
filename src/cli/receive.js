@@ -14,6 +14,9 @@ export async function receiveFile(value, {
   yes = false,
   downloadDirectory,
   password,
+  interactive = true,
+  fixCorrupted = false,
+  keepCorrupted = false,
   tor = useTor,
   parseTarget = parseReceiveTarget,
   recover = recoverReceiveWorkspaces,
@@ -36,6 +39,7 @@ export async function receiveFile(value, {
     received = await download(target.downloadUrl, {
       fetchImpl,
       downloadDirectory,
+      expectEncrypted: false,
       confirm: async ({ name, size }) => {
         log(`\nFile:  ${name} (${formatBytes(size)})`)
         if (!yes && !await confirm(inputPrompt, 'Download and decrypt?', { defaultYes: true })) return false
@@ -50,11 +54,26 @@ export async function receiveFile(value, {
   }
   if (received.sha256) log(`SHA-256${received.verified ? ' verified' : ''}: ${received.sha256}`)
 
+  if (received.encrypted === false) {
+    const destination = await publish(received.volumePath, received.name, received.downloadDirectory)
+    await cleanupWorkspace(received.workspace, removeWorkspace, log)
+    log(`\nSaved: ${destination}`)
+    return destination
+  }
+
   try {
+    if (password === undefined && !interactive) {
+      throw new Error('This file is encrypted. Provide --password-file to decrypt non-interactively.')
+    }
     const binary = await ensure({ log })
+    const decryptOptions = {
+      binary,
+      ...(fixCorrupted ? { fixCorrupted: true } : {}),
+      ...(keepCorrupted ? { keepCorrupted: true } : {}),
+    }
     const decryptedPath = password === undefined
-      ? await decryptWithRetry(received.volumePath, { binary, decrypt, inputPrompt, log })
-      : await decrypt(received.volumePath, { binary, password })
+      ? await decryptWithRetry(received.volumePath, { ...decryptOptions, decrypt, inputPrompt, log })
+      : await decrypt(received.volumePath, { ...decryptOptions, password })
     const name = received.name.slice(0, -4)
     const destination = await publish(decryptedPath, name, received.downloadDirectory)
     await cleanupWorkspace(received.workspace, removeWorkspace, log)

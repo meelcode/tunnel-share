@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
-import { chmod, lstat, rm, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { chmod, lstat, rename, rm, stat } from 'node:fs/promises'
 import { CancelledError } from './cancelled-error.js'
+import { addDeniability, looksLikeStandardVolume, removeDeniability } from './deniability.js'
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
 import { bundledBinaryPath, isWindows } from './platform.js'
 import { killTree } from './process-tree.js'
@@ -8,12 +10,16 @@ import { killTree } from './process-tree.js'
 export async function encryptWithPicocrypt(filePath, {
   binary,
   password,
+  paranoid = true,
+  reedSolomon = true,
+  deniability = false,
   signal,
   spawnProcess = spawn,
   statFile = stat,
   lstatFile = statFile === stat ? lstat : statFile,
   chmodFile = chmod,
   removeFile = rm,
+  applyDeniability = addDeniability,
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Picocrypt was cancelled.')
   if (filePath.toLowerCase().endsWith('.pcv')) {
@@ -23,11 +29,16 @@ export async function encryptWithPicocrypt(filePath, {
   const outputPath = `${filePath}.pcv`
   await assertOutputDoesNotExist(outputPath, lstatFile)
   if (!binary) throw new Error('A Picocrypt binary path is required.')
+  if (deniability && !password) throw new Error('Deniability requires a password.')
   const input = await statFile(filePath)
+  const flags = []
+  if (paranoid) flags.push('-p')
+  if (reedSolomon) flags.push('-r')
 
   try {
-    await runPicocrypt(binary, ['-p', '-r', '--', filePath], spawnProcess, password, signal)
+    await runPicocrypt(binary, [...flags, '--', filePath], spawnProcess, password, signal)
     await assertValidOutput(outputPath, statFile, input.size + MINIMUM_VOLUME_SIZE)
+    if (deniability) await applyDeniability(outputPath, password, { signal })
     await chmodFile(outputPath, 0o600)
   } catch (error) {
     await removeFile(outputPath, { force: true }).catch(() => {})
@@ -40,12 +51,16 @@ export async function encryptWithPicocrypt(filePath, {
 export async function decryptWithPicocrypt(volumePath, {
   binary,
   password,
+  fixCorrupted = false,
+  keepCorrupted = false,
   signal,
   spawnProcess = spawn,
   statFile = stat,
   lstatFile = statFile === stat ? lstat : statFile,
   chmodFile = chmod,
   removeFile = rm,
+  checkStandardVolume = looksLikeStandardVolume,
+  removeDeniabilityImpl = removeDeniability,
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Picocrypt was cancelled.')
   if (!volumePath.toLowerCase().endsWith('.pcv')) throw new Error('Expected a Picocrypt .pcv volume.')
@@ -53,15 +68,54 @@ export async function decryptWithPicocrypt(volumePath, {
   const outputPath = volumePath.slice(0, -4)
   await assertOutputDoesNotExist(outputPath, lstatFile)
   if (!binary) throw new Error('A Picocrypt binary path is required.')
+  let standard = true
+  try {
+    standard = await checkStandardVolume(volumePath)
+  } catch {
+    standard = true
+  }
+  const flags = []
+  if (fixCorrupted) flags.push('-f')
+  if (keepCorrupted) flags.push('-k')
+
+  let deniableError
+  if (!standard && password) {
+    const suffix = randomBytes(8).toString('hex')
+    const innerVolume = `${volumePath}.inner-${suffix}.pcv`
+    const innerOutput = innerVolume.slice(0, -4)
+    try {
+      await removeDeniabilityImpl(volumePath, password, innerVolume, {
+        signal,
+        validateHeader: !(fixCorrupted || keepCorrupted),
+      })
+      await runPicocrypt(binary, [...flags, '--', innerVolume], spawnProcess, password, signal)
+      await assertDecryptedOutput(innerOutput, statFile)
+      await rename(innerOutput, outputPath)
+      await chmodFile(outputPath, 0o600)
+      return outputPath
+    } catch (error) {
+      await removeFile(outputPath, { force: true }).catch(() => {})
+      if (signal?.aborted || error.name === 'CancelledError') throw new CancelledError('Picocrypt was cancelled.')
+      deniableError = error
+    } finally {
+      await rm(innerVolume, { force: true }).catch(() => {})
+      await rm(innerOutput, { force: true }).catch(() => {})
+    }
+    // Only a volume with recovery options may still be a damaged standard
+    // volume whose header could not be read; otherwise stop with the
+    // Deniability error instead of running Picocrypt on the wrapped file.
+    if (!fixCorrupted && !keepCorrupted) throw deniableError
+  }
 
   try {
-    await runPicocrypt(binary, ['--', volumePath], spawnProcess, password, signal)
+    await runPicocrypt(binary, [...flags, '--', volumePath], spawnProcess, password, signal)
     await assertDecryptedOutput(outputPath, statFile)
     await chmodFile(outputPath, 0o600)
     return outputPath
-  } catch (error) {
+  } catch (normalError) {
     await removeFile(outputPath, { force: true }).catch(() => {})
-    throw error
+    if (signal?.aborted) throw new CancelledError('Picocrypt was cancelled.')
+    throw deniableError ?? normalError
   }
 }
 
@@ -115,34 +169,53 @@ function runWithPassword(command, args, spawnProcess, password, signal) {
       ? spawnProcess(helper, [command, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
       : spawnWithPrivateUmask(spawnProcess, 'script', ['-qec', [command, ...args].map(shellQuote).join(' '), '/dev/null'], {
           stdio: ['pipe', 'pipe', 'pipe'],
+          detached: true,
         })
     let output = ''
     let answered = 0
     let cancelled = false
     let forced
-    const onAbort = () => {
-      cancelled = true
+    const stopChild = (signalName) => {
       if (windows) {
-        if (child.pid) killTree(child.pid, { platform: 'win32' })
-        else child.kill()
+        if (child.pid && killTree(child.pid, { platform: 'win32' })) return
+        try { child.kill() } catch {}
         return
       }
-      child.kill('SIGTERM')
-      forced = setTimeout(() => child.kill('SIGKILL'), 5_000)
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, signalName)
+          return
+        } catch {}
+      }
+      try { child.kill(signalName) } catch {}
+    }
+    const onAbort = () => {
+      if (cancelled) return
+      cancelled = true
+      stopChild('SIGTERM')
+      forced = setTimeout(() => stopChild('SIGKILL'), 5_000)
       forced.unref?.()
     }
     const cleanup = () => {
       signal?.removeEventListener('abort', onAbort)
+      process.off('SIGINT', onAbort)
+      process.off('SIGTERM', onAbort)
+      if (windows) process.off('SIGBREAK', onAbort)
       clearTimeout(forced)
     }
 
     signal?.addEventListener('abort', onAbort, { once: true })
-    child.stdin.once('error', () => {})
+    process.on('SIGINT', onAbort)
+    process.on('SIGTERM', onAbort)
+    if (windows) process.on('SIGBREAK', onAbort)
+    child.stdin.on('error', () => {})
+    const appendOutput = (chunk) => { output += chunk }
     child.stdout.on('data', (chunk) => {
-      output += chunk
+      appendOutput(chunk)
       const prompts = output.match(/Password:|Confirm:/g)?.length ?? 0
       for (; answered < prompts; answered += 1) child.stdin.write(`${password}\n`)
     })
+    child.stderr?.on('data', appendOutput)
     child.once('error', (error) => {
       cleanup()
       if (cancelled || signal?.aborted) return reject(new CancelledError('Picocrypt was cancelled.'))

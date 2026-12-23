@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { constants, createWriteStream } from 'node:fs'
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, join } from 'node:path'
-import { Readable, Transform } from 'node:stream'
+import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { CancelledError } from './cancelled-error.js'
 import { formatBytes } from './format-bytes.js'
 import { hashFile } from './hash-file.js'
+import { PACKET_SIZE, createPacketCounter, createPacketizer, receiverPackets } from './packet-stats.js'
 import { MINIMUM_VOLUME_SIZE } from './picocrypt-format.js'
 import { isWindows } from './platform.js'
 
@@ -30,6 +31,7 @@ export async function downloadVolume(url, {
   expectEncrypted = true,
   confirm,
   onProgress = () => {},
+  onPackets = () => {},
   signal,
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Download cancelled.')
@@ -97,10 +99,17 @@ export async function downloadVolume(url, {
       },
     })
 
+    const packets = createPacketCounter(expectedSize, {
+      onUpdate: (state) => onPackets(receiverPackets(state)),
+    })
+    const packetizer = createPacketizer(PACKET_SIZE)
+    const fileHandle = await open(volumePath, 'wx', 0o600)
+    const sink = createDiskSink(fileHandle, packets)
     await pipeline(
       Readable.fromWeb(response.body),
       counter,
-      createWriteStream(volumePath, { flags: 'wx', mode: 0o600 }),
+      packetizer,
+      sink,
       { signal: controller.signal },
     )
     clearTimeout(timeout)
@@ -113,6 +122,19 @@ export async function downloadVolume(url, {
       JSON.stringify({ name, size: receivedSize, sha256, encrypted }),
       { mode: 0o600 },
     )
+
+    // Our receivers acknowledge a fully verified download. This lets a
+    // Tor-only sender release the onion right away without relying on the
+    // recipient's HTTP connection teardown reaching the sender through Tor.
+    const ackMatch = typeof url === 'string' && url.match(/^(https?:\/\/[^/]+)\/download\/([a-f0-9]{64})(?:[?#].*)?$/i)
+    if (ackMatch) {
+      const ackUrl = `${ackMatch[1]}/ack/${ackMatch[2]}`
+      const ackSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
+      await Promise.resolve()
+        .then(() => fetchImpl(ackUrl, { method: 'POST', redirect: 'manual', signal: ackSignal }))
+        .then(async (response) => { await response?.body?.cancel?.().catch(() => {}) })
+        .catch(() => {})
+    }
 
     return {
       workspace,
@@ -291,6 +313,42 @@ async function assertAvailableSpace(directory, fileSize, reserveBytes, getAvaila
       `Not enough free disk space. ${formatBytes(Number(required))} is required to ${copies > 1 ? 'download and decrypt' : 'save'} this file.`,
     )
   }
+}
+
+function createDiskSink(fileHandle, packets) {
+  let position = 0
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    await fileHandle.close().catch(() => {})
+  }
+  return new Writable({
+    write(chunk, encoding, callback) {
+      packets.queued()
+      writeAll(fileHandle, chunk, position).then((written) => {
+        position += written
+        packets.completed()
+        callback()
+      }, callback)
+    },
+    final(callback) {
+      close().then(() => callback(), callback)
+    },
+    destroy(error, callback) {
+      close().then(() => callback(error), () => callback(error))
+    },
+  })
+}
+
+async function writeAll(fileHandle, buffer, position) {
+  let offset = 0
+  while (offset < buffer.length) {
+    const { bytesWritten } = await fileHandle.write(buffer, offset, buffer.length - offset, position + offset)
+    if (!bytesWritten) throw new Error('Could not write the downloaded file.')
+    offset += bytesWritten
+  }
+  return buffer.length
 }
 
 async function availableBytes(path) {

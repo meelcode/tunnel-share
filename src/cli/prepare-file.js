@@ -1,8 +1,10 @@
 import input from '@inquirer/input'
 import { constants } from 'node:fs'
 import { chmod, copyFile, lstat, open, rm, unlink } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { CancelledError } from '../lib/cancelled-error.js'
 import { sanitizeSharedFile } from '../lib/metadata/index.js'
+import { describeCleaningFailed } from '../lib/metadata/report.js'
 import { encryptWithPicocrypt } from '../lib/picocrypt.js'
 import { confirm } from './confirm.js'
 import { ensurePicocrypt } from './ensure-picocrypt.js'
@@ -16,8 +18,12 @@ export async function prepareSharedFile(filePath, {
   sanitize = sanitizeSharedFile,
   removeOriginal = removeUnchangedFile,
   log = console.log,
+  onCleaningFailed = () => {},
   signal,
   password,
+  paranoid = true,
+  reedSolomon = true,
+  deniability = false,
   ...picocryptOptions
 } = {}) {
   if (signal?.aborted) throw new CancelledError('Encryption cancelled.')
@@ -29,16 +35,20 @@ export async function prepareSharedFile(filePath, {
   deleteOriginal ??= await confirm(inputPrompt, 'Delete the original file after encryption?')
   const original = deleteOriginal ? await lstat(filePath) : null
 
-  log('\nPicocrypt: Paranoid mode · Reed-Solomon')
+  log(`\nPicocrypt: ${picocryptSummary({ paranoid, reedSolomon, deniability })}`)
   let cleaned
   try {
     cleaned = await sanitize(filePath)
     if (cleaned.changed) log('Metadata removed.')
+    if (cleaned.failed) {
+      log(`Warning: ${describeCleaningFailed([basename(filePath)])}`)
+      onCleaningFailed([basename(filePath)])
+    }
     let encryptedPath
     if (cleaned.changed) {
       const targetPath = `${filePath}.pcv`
       await assertOutputMissing(targetPath)
-      encryptedPath = await encrypt(cleaned.path, { binary, signal, password })
+      encryptedPath = await encrypt(cleaned.path, { binary, signal, password, paranoid, reedSolomon, deniability })
       if (signal?.aborted) {
         await unlink(encryptedPath).catch(() => {})
         throw new CancelledError('Encryption cancelled.')
@@ -51,11 +61,16 @@ export async function prepareSharedFile(filePath, {
       }
       encryptedPath = targetPath
     } else {
-      encryptedPath = await encrypt(filePath, { binary, signal, password })
+      encryptedPath = await encrypt(filePath, { binary, signal, password, paranoid, reedSolomon, deniability })
       if (signal?.aborted) {
         await unlink(encryptedPath).catch(() => {})
         throw new CancelledError('Encryption cancelled.')
       }
+    }
+
+    if (signal?.aborted) {
+      await unlink(encryptedPath).catch(() => {})
+      throw new CancelledError('Encryption cancelled.')
     }
 
     if (deleteOriginal) {
@@ -72,6 +87,14 @@ export async function prepareSharedFile(filePath, {
   } finally {
     if (cleaned?.tempDirectory) await rm(cleaned.tempDirectory, { recursive: true, force: true }).catch(() => {})
   }
+}
+
+export function picocryptSummary({ paranoid, reedSolomon, deniability = false }) {
+  const options = []
+  if (paranoid) options.push('Paranoid mode')
+  if (reedSolomon) options.push('Reed-Solomon')
+  if (deniability) options.push('Deniability')
+  return options.length ? options.join(' · ') : 'Standard encryption'
 }
 
 async function assertOutputMissing(outputPath) {
@@ -99,7 +122,8 @@ async function moveEncryptedFile(sourcePath, targetPath) {
 }
 
 async function removeUnchangedFile(filePath, original, encryptedPath) {
-  const encrypted = await open(encryptedPath, 'r')
+  // Windows rejects FlushFileBuffers on a read-only handle; keep write access for fsync.
+  const encrypted = await open(encryptedPath, 'r+')
   try {
     await encrypted.sync()
   } finally {

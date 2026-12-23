@@ -27,9 +27,15 @@ export async function startTor({
 } = {}) {
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 })
   const windows = isWindows(platform)
-  const endpoint = windows
+  const socks = windows
     ? { socksHost: '127.0.0.1', socksPort: await getFreePort() }
     : { socketPath: join(runDirectory, 'tor.sock') }
+  let controlPort = await getFreePort()
+  for (let attempt = 0; controlPort === socks.socksPort && attempt < 10; attempt += 1) {
+    controlPort = await getFreePort()
+  }
+  if (controlPort === socks.socksPort) throw new Error('Could not allocate a Tor control port.')
+  const endpoint = { ...socks, controlPort }
   if (windows) await writeFile(join(runDirectory, 'empty.torrc'), '', { mode: 0o600 })
   const marker = join(dataDirectory, 'tunnel-share-uses-bridges')
   const bridgeConfig = await loadBridges(binary, bridges, { platform })
@@ -41,13 +47,17 @@ export async function startTor({
       bridgeConfig: useBridges ? bridgeConfig : null,
       onProgress: (percent) => onProgress({ percent, bridges: useBridges }),
     }
+    const start = async (dataDirectory) => {
+      const result = await launchTor({ ...options, dataDirectory })
+      return { ...result, controlCookieFile: join(dataDirectory, 'control_auth_cookie') }
+    }
     try {
-      return await launchTor({ ...options, dataDirectory: directory })
+      return await start(directory)
     } catch (error) {
       if (error.code !== 'TOR_DATA_LOCKED') throw error
       directory = join(runDirectory, 'tor-data')
       await mkdir(directory, { mode: 0o700 })
-      return launchTor({ ...options, dataDirectory: directory })
+      return start(directory)
     }
   }
 
@@ -57,22 +67,34 @@ export async function startTor({
   } catch (error) {
     if (!bridgeConfig || error.code === 'TOR_CANCELLED') throw error
     const tor = await launch(true, bridgeTimeoutMs)
-    await writeFile(marker, '')
+    await writeFile(marker, '').catch(() => {})
     return { ...tor, ...endpoint, bridges: true }
   }
 }
 
 export async function loadBridges(binary, override, { platform = process.platform } = {}) {
+  const overrideLines = override ? splitBridges(override) : []
+  const overrideConfig = overrideLines.length ? { plugins: [], lines: overrideLines } : null
   const transports = join(dirname(binary), 'pluggable_transports')
-  const config = await readFile(join(transports, 'pt_config.json'), 'utf8').then(JSON.parse, () => null)
   const lyrebird = join(transports, executableName('lyrebird', platform))
-  if (!config || !existsSync(lyrebird)) return override ? { plugins: [], lines: splitBridges(override) } : null
+  let config = null
+  try {
+    config = JSON.parse(await readFile(join(transports, 'pt_config.json'), 'utf8'))
+  } catch {}
+  if (!config || !existsSync(lyrebird)
+    || typeof config.pluggableTransports?.lyrebird !== 'string'
+    || typeof config.pluggableTransports?.snowflake !== 'string'
+    || !Array.isArray(config.bridges?.snowflake)
+    || !Array.isArray(config.bridges?.obfs4)) {
+    return overrideConfig
+  }
 
   // Tor's config wants forward slashes on Windows as well; the bundled
   // pt_config.json already names lyrebird.exe there.
   const pluginRoot = `${transports.replaceAll('\\', '/')}/`
   const plugins = ['lyrebird', 'snowflake'].map((name) => config.pluggableTransports[name].replaceAll('${pt_path}', pluginRoot))
-  const lines = override ? splitBridges(override) : [...config.bridges.snowflake, ...config.bridges.obfs4]
+  const lines = overrideLines.length ? overrideLines : [...config.bridges.snowflake, ...config.bridges.obfs4]
+  if (!lines.length) return null
   return { plugins, lines }
 }
 
@@ -80,9 +102,11 @@ function splitBridges(value) {
   return value.split(/\n|;/).map((line) => line.trim().replace(/^Bridge\s+/i, '')).filter(Boolean)
 }
 
-async function launchTor({ binary, runDirectory, dataDirectory, socketPath, socksHost, socksPort, platform = process.platform, spawnProcess, timeoutMs, stallTimeoutMs, bridgeConfig, onProgress, signal }) {
-  if (signal?.aborted) throw Object.assign(new Error('Connecting to Tor was cancelled.'), { code: 'TOR_CANCELLED' })
+async function launchTor({ binary, runDirectory, dataDirectory, socketPath, socksHost, socksPort, controlPort, platform = process.platform, spawnProcess, timeoutMs, stallTimeoutMs, bridgeConfig, onProgress, signal }) {
+  const cancelled = () => Object.assign(new Error('Connecting to Tor was cancelled.'), { code: 'TOR_CANCELLED' })
+  if (signal?.aborted) throw cancelled()
   if (socketPath) await rm(socketPath, { force: true })
+  if (signal?.aborted) throw cancelled()
   const windows = isWindows(platform)
   const torrcPath = (value) => (windows ? value.replaceAll('\\', '/') : value)
   const torrc = join(runDirectory, 'torrc')
@@ -90,6 +114,8 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, sock
   const geoip6 = join(dirname(binary), '..', 'data', 'geoip6')
   await writeFile(torrc, [
     windows ? `SocksPort ${socksHost}:${socksPort} IsolateSOCKSAuth` : `SocksPort unix:"${socketPath}" IsolateSOCKSAuth`,
+    `ControlPort 127.0.0.1:${controlPort}`,
+    'CookieAuthentication 1',
     `DataDirectory "${torrcPath(dataDirectory)}"`,
     ...(windows && existsSync(geoip) ? [`GeoIPFile "${torrcPath(geoip)}"`, `GeoIPv6File "${torrcPath(geoip6)}"`] : []),
     'ClientOnly 1',
@@ -100,6 +126,7 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, sock
     ...(bridgeConfig ? ['UseBridges 1', ...bridgeConfig.plugins, ...bridgeConfig.lines.map((line) => `Bridge ${line}`)] : []),
   ].join('\n'), { mode: 0o600 })
 
+  if (signal?.aborted) throw cancelled()
   const libraries = dirname(binary)
   const env = !windows && existsSync(join(libraries, 'libevent-2.1.so.7')) ? { ...process.env, LD_LIBRARY_PATH: libraries } : process.env
   const defaultsTorrc = windows ? join(runDirectory, 'empty.torrc') : '/dev/null'
@@ -150,11 +177,12 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, sock
       reject(error)
     }
     const onAbort = () => fail('Connecting to Tor was cancelled.')
-    signal?.addEventListener('abort', onAbort, { once: true })
     const timeout = setTimeout(() => fail(`Tor could not connect within ${timeoutMs / 1_000} seconds.`), timeoutMs)
     const watchdog = setInterval(() => {
       if (Date.now() - progressedAt >= stallTimeoutMs) fail(`Tor stopped making progress at ${Math.max(percent, 0)}%.`)
     }, Math.min(1_000, stallTimeoutMs))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
 
     child.on('error', (error) => fail(`Could not start Tor: ${error.message}`))
     child.once('close', (code) => fail(`Tor exited with code ${code}.`))
@@ -164,8 +192,8 @@ async function launchTor({ binary, runDirectory, dataDirectory, socketPath, sock
       if (current > percent) {
         percent = current
         progressedAt = Date.now()
+        onProgress(percent)
       }
-      onProgress(percent)
       if (settled || percent < 100) return
       settled = true
       clearTimeout(timeout)

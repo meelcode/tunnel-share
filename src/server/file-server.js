@@ -3,9 +3,10 @@ import { constants } from 'node:fs'
 import { open, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { basename } from 'node:path'
-import { Transform } from 'node:stream'
+import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { hashFileHandle } from '../lib/hash-file.js'
+import { PACKET_SIZE, createPacketCounter, createPacketizer, senderPackets } from '../lib/packet-stats.js'
 import { isWindows } from '../lib/platform.js'
 import { renderDownloadPage, renderUnavailablePage } from './download-page.js'
 
@@ -17,7 +18,10 @@ export async function startFileServer(filePath, {
   transferIdleTimeoutMs = TRANSFER_IDLE_TIMEOUT_MS,
   maxTransferMs = MAX_TRANSFER_MS,
   ttlMinutes = 5,
+  deadlineGraceMs = 0,
+  keepAlive = false,
   onProgress = () => {},
+  onPackets = () => {},
   now = Date.now,
 } = {}) {
   const fileHandle = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK)
@@ -49,8 +53,10 @@ export async function startFileServer(filePath, {
   const downloadToken = randomBytes(32).toString('hex')
   const sharePath = `/share/${downloadToken}`
   const downloadPath = `/download/${downloadToken}`
+  const ackPath = `/ack/${downloadToken}`
   let downloadClaimed = false
-  let deadline = now() + ttlMinutes * 60_000
+  let downloadCompleted = false
+  let deadline = now() + ttlMinutes * 60_000 + deadlineGraceMs
   const expired = () => now() >= deadline
   let resolveDownloadStarted
   let resolveDownload
@@ -59,9 +65,11 @@ export async function startFileServer(filePath, {
   const downloaded = new Promise((resolve) => { resolveDownload = resolve })
   const drained = new Promise((resolve) => { resolveDrained = resolve })
   const server = createServer((request, response) => {
+    request.socket.setNoDelay?.(true)
     const path = request.url.split('?')[0].replace(/(.)\/$/, '$1')
 
-    if (path === sharePath && request.method === 'GET') {
+    if (path === sharePath) {
+      if (request.method !== 'GET') return sendMethodNotAllowed(response, 'GET')
       if (downloadClaimed || expired()) return sendUnavailable(response)
       const nonce = randomBytes(16).toString('base64')
       return sendPage(response, renderDownloadPage({
@@ -74,8 +82,16 @@ export async function startFileServer(filePath, {
       }), nonce)
     }
 
+    if (path === ackPath) {
+      if (request.method !== 'POST') return sendMethodNotAllowed(response, 'POST')
+      if (!downloadCompleted) return sendNotFound(response)
+      resolveDrained()
+      response.writeHead(204, { 'Cache-Control': 'no-store', 'Connection': 'close' })
+      return response.end()
+    }
+
     if (path === downloadPath) {
-      if (!['HEAD', 'POST'].includes(request.method)) return sendMethodNotAllowed(response)
+      if (!['HEAD', 'POST'].includes(request.method)) return sendMethodNotAllowed(response, 'HEAD, POST')
       if (downloadClaimed || expired()) return sendUnavailable(response)
       if (request.method === 'HEAD') {
         return sendFile({ response, fileHandle, file, name, sha256, headOnly: true }).catch(() => response.destroy())
@@ -83,8 +99,11 @@ export async function startFileServer(filePath, {
       downloadClaimed = true
       resolveDownloadStarted()
       request.socket.once('close', resolveDrained)
-      sendFile({ response, fileHandle, file, name, sha256, idleTimeoutMs: transferIdleTimeoutMs, maxTransferMs, onProgress }).then(
-        () => resolveDownload({ completed: response.statusCode === 200 }),
+      sendFile({ response, fileHandle, file, name, sha256, idleTimeoutMs: transferIdleTimeoutMs, maxTransferMs, keepAlive, onProgress, onPackets }).then(
+        () => {
+          downloadCompleted = response.statusCode === 200
+          resolveDownload({ completed: downloadCompleted })
+        },
         () => {
           response.destroy()
           resolveDownload({ completed: false })
@@ -96,22 +115,36 @@ export async function startFileServer(filePath, {
     sendNotFound(response)
   })
 
+  let port = null
   try {
     await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(socketPath, () => {
-        server.off('error', reject)
+      const onError = (error) => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = () => {
+        server.off('error', onError)
+        port = server.address().port
         resolve()
-      })
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      if (socketPath) server.listen(socketPath)
+      else server.listen(0, '127.0.0.1')
     })
   } catch (error) {
     await fileHandle.close()
     throw error
   }
+  // In Tor-only mode the response stays keep-alive until the client closes
+  // the stream after receiving the whole file. That gives the sender a real
+  // end-to-end delivery signal before the ephemeral onion service is removed.
+  if (keepAlive) server.keepAliveTimeout = 300_000
 
   let stopPromise
   return {
-    socketPath,
+    socketPath: socketPath ?? null,
+    port,
     sharePath,
     downloadPath,
     file: { path: filePath, name, size: file.size, sha256 },
@@ -119,7 +152,7 @@ export async function startFileServer(filePath, {
     downloaded,
     drained,
     setDeadline: (timestamp) => { deadline = timestamp },
-    stop: () => stopPromise ??= closeServer(server, fileHandle).then(() => (isWindows() ? undefined : rm(socketPath, { force: true }))),
+    stop: () => stopPromise ??= closeServer(server, fileHandle).then(() => (socketPath && !isWindows() ? rm(socketPath, { force: true }) : undefined)),
   }
 }
 
@@ -140,7 +173,7 @@ function sendPage(response, html, nonce, status = 200) {
   response.end(html)
 }
 
-async function sendFile({ response, fileHandle, file, name, sha256, idleTimeoutMs, maxTransferMs, headOnly = false, onProgress = () => {} }) {
+async function sendFile({ response, fileHandle, file, name, sha256, idleTimeoutMs, maxTransferMs, keepAlive = false, headOnly = false, onProgress = () => {}, onPackets = () => {} }) {
   if (fileChanged(file, await fileHandle.stat())) return sendSourceChanged(response)
   if (response.destroyed) throw new Error('The client disconnected.')
 
@@ -152,7 +185,7 @@ async function sendFile({ response, fileHandle, file, name, sha256, idleTimeoutM
     'X-Content-Type-Options': 'nosniff',
     'X-Content-SHA256': sha256,
     'Accept-Ranges': 'none',
-    ...(headOnly ? {} : { 'Connection': 'close' }),
+    ...(headOnly ? {} : { 'Connection': keepAlive ? 'keep-alive' : 'close' }),
   }
 
   response.writeHead(200, headers)
@@ -167,10 +200,18 @@ async function sendFile({ response, fileHandle, file, name, sha256, idleTimeoutM
     idleTimeout = setTimeout(() => stream.destroy(new Error('File transfer stalled.')), idleTimeoutMs)
   }
 
-  let sent = 0
+  let read = 0
   const verifier = verifyUnchanged(fileHandle, file, (chunk) => {
     resetIdleTimeout()
-    sent += chunk.length
+    read += chunk.length
+  })
+  const packets = createPacketCounter(file.size, {
+    onUpdate: (state) => onPackets(senderPackets(state)),
+  })
+  const packetizer = createPacketizer(PACKET_SIZE)
+  let sent = 0
+  const sink = createResponseSink(response, packets, (bytes) => {
+    sent += bytes
     onProgress(sent, file.size)
   })
   resetIdleTimeout()
@@ -180,12 +221,42 @@ async function sendFile({ response, fileHandle, file, name, sha256, idleTimeoutM
     stream.destroy()
   })
   try {
-    await pipeline(stream, verifier, response)
+    await pipeline(stream, verifier, packetizer, sink)
   } catch (error) {
-    if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' || sent !== file.size) throw error
+    // A premature close is only harmless when every input byte was also
+    // flushed to the HTTP response; otherwise the transfer was truncated.
+    if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' || read !== file.size || sent !== file.size) throw error
   } finally {
     clearTimeout(maxTimeout)
   }
+}
+
+function createResponseSink(response, packets, onFlushed) {
+  const sink = new Writable({
+    write(chunk, encoding, callback) {
+      packets.queued()
+      let accepted
+      try {
+        accepted = response.write(chunk, (error) => {
+          if (error) {
+            sink.destroy(error)
+            return
+          }
+          packets.completed()
+          onFlushed(chunk.length)
+        })
+      } catch (error) {
+        callback(error)
+        return
+      }
+      if (accepted) callback()
+      else response.once('drain', callback)
+    },
+    final(callback) {
+      response.end(callback)
+    },
+  })
+  return sink
 }
 
 function verifyUnchanged(fileHandle, original, onChunk) {
@@ -217,11 +288,11 @@ function sendUnavailable(response) {
   sendPage(response, renderUnavailablePage(), '', 410)
 }
 
-function sendMethodNotAllowed(response) {
+function sendMethodNotAllowed(response, allow = 'HEAD, POST') {
   response.writeHead(405, {
     'Content-Type': 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Allow': 'HEAD, POST',
+    'Allow': allow,
   }).end('Use the download button on the share page.')
 }
 

@@ -294,7 +294,7 @@ install_desktop_entry() {
 [Desktop Entry]
 Type=Application
 Name=Tunnel Share
-Comment=Send a file with a one-time link through Tor
+Comment=Send files or a folder with a one-time link through Tor
 Exec="$WRAPPER" gui %f
 Icon=tunnel-share
 Terminal=false

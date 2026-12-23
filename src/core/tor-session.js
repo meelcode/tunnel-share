@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ensureTor } from '../cli/ensure-tor.js'
@@ -9,18 +10,38 @@ import { startTor } from '../server/tor.js'
 
 let current
 let cancel
+let currentState
+
+export function torStatus() {
+  if (!current) return { state: 'stopped' }
+  if (!currentState) return { state: 'connecting' }
+  return { ...currentState }
+}
 
 export function useTor({ onProgress = () => {}, ensure = ensureTor, launch = startTor } = {}) {
   if (!current) {
     const controller = new AbortController()
     cancel = controller
-    const promise = open({ onProgress, ensure, launch, signal: controller.signal })
+    const promise = open({ onProgress, ensure, launch, signal: controller.signal }).then((tor) => {
+      if (current === promise) {
+        currentState = {
+          state: 'connected',
+          bridges: Boolean(tor.bridges),
+          socksHost: tor.socksHost ?? null,
+          socksPort: tor.socksPort ?? null,
+          controlPort: Boolean(tor.control?.port),
+        }
+      }
+      return tor
+    })
     const reset = () => {
       if (current !== promise) return
       current = undefined
       cancel = undefined
+      currentState = undefined
     }
     current = promise
+    currentState = { state: 'connecting' }
     promise.then((tor) => {
       tor.closed?.then(reset, reset)
     }, reset)
@@ -40,14 +61,14 @@ export async function makeRunDirectory(prefix = 'tunnel-share-', { root } = {}) 
   if (root) return createRunDirectory(root, prefix)
   if (isWindows()) {
     // Tor's Windows build cannot open files below a non-ASCII user profile path
-    // (for example C:\Users\Тестер). Keep its config and data in an ASCII path.
+    // (for example C:\Users\Тестер). Keep each user's Tor state in an ASCII
+    // ProgramData directory locked to that user's SID so control cookies are
+    // not readable by other local users.
     let lastError
     for (const base of windowsTorRoots()) {
       try {
-        const runRoot = join(base, 'run')
-        await mkdir(runRoot, { recursive: true })
-        await mkdir(join(base, 'tor-data'), { recursive: true })
-        return await createRunDirectory(runRoot, prefix)
+        const userRoot = await prepareWindowsTorRoot(base)
+        return await createRunDirectory(join(userRoot, 'run'), prefix)
       } catch (error) {
         lastError = error
       }
@@ -55,6 +76,122 @@ export async function makeRunDirectory(prefix = 'tunnel-share-', { root } = {}) 
     throw lastError ?? new Error('Could not create a Tor runtime directory.')
   }
   return createRunDirectory(process.env.XDG_RUNTIME_DIR || tmpdir(), prefix)
+}
+
+export function parseWindowsSid(output) {
+  const match = String(output ?? '').match(/\b(S-\d+(?:-\d+)+)\b/)
+  return match?.[1] ?? null
+}
+
+let windowsIdentityCache
+
+export async function getWindowsTorIdentity({ execFileImpl = execFile } = {}) {
+  if (!windowsIdentityCache) {
+    windowsIdentityCache = (async () => {
+      const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT
+      const whoami = systemRoot ? join(systemRoot, 'System32', 'whoami.exe') : 'whoami'
+      const output = await execFileText(execFileImpl, whoami, ['/user', '/fo', 'csv', '/nh'])
+      const sid = parseWindowsSid(output)
+      if (!sid) throw new Error('Could not determine the Windows user SID for Tor data.')
+      return { sid, key: `u-${sid}` }
+    })().catch((error) => {
+      windowsIdentityCache = undefined
+      throw error
+    })
+  }
+  return windowsIdentityCache
+}
+
+export function resetWindowsTorIdentityCache() {
+  windowsIdentityCache = undefined
+  preparedWindowsRoots.clear()
+}
+
+const preparedWindowsRoots = new Map()
+
+async function prepareWindowsTorRoot(base, { execFileImpl = execFile } = {}) {
+  const identity = await getWindowsTorIdentity({ execFileImpl })
+  await mkdir(base, { recursive: true })
+  const root = join(base, identity.key)
+  const cacheKey = `${base}\0${identity.sid}`
+  let prepared = preparedWindowsRoots.get(cacheKey)
+  if (!prepared) {
+    prepared = (async () => {
+      await ensureRealDirectory(root)
+      await secureWindowsTorDirectory(root, identity.sid, { execFileImpl })
+      for (const child of ['run', 'tor-data']) {
+        const directory = join(root, child)
+        await ensureRealDirectory(directory)
+        await secureWindowsTorDirectory(directory, identity.sid, { execFileImpl })
+      }
+      return root
+    })().catch((error) => {
+      preparedWindowsRoots.delete(cacheKey)
+      throw error
+    })
+    preparedWindowsRoots.set(cacheKey, prepared)
+  }
+  return prepared
+}
+
+async function ensureRealDirectory(directory) {
+  let info = await lstat(directory).catch((error) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!info) {
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    info = await lstat(directory)
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`The Tor runtime path is not a real private directory: ${directory}`)
+  }
+}
+
+async function secureWindowsTorDirectory(directory, sid, { execFileImpl = execFile } = {}) {
+  const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT
+  const powershell = systemRoot
+    ? join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell'
+  const icacls = systemRoot ? join(systemRoot, 'System32', 'icacls.exe') : 'icacls'
+  const quote = (value) => `'${String(value).replaceAll("'", "''")}'`
+  const reader = [
+    "$ErrorActionPreference='Stop'",
+    `$acl=Get-Acl -LiteralPath ${quote(directory)}`,
+    '"OWNER=" + $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
+    'foreach($r in $acl.Access){ try {$s=$r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value} catch {$s=$r.IdentityReference.Value}; "ACE=" + $s }',
+  ].join(';')
+  const output = await execFileText(execFileImpl, powershell, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', reader,
+  ])
+  let owner
+  const aces = new Set()
+  for (const line of output.split(/\r?\n/)) {
+    if (line.startsWith('OWNER=')) owner = line.slice(6).trim()
+    else if (line.startsWith('ACE=')) aces.add(line.slice(4).trim())
+  }
+  const allowed = [sid, 'S-1-5-18', 'S-1-5-32-544']
+  if (!allowed.includes(owner)) {
+    throw new Error(`The Tor runtime directory is not owned by the current user: ${directory}`)
+  }
+  const args = [directory, '/inheritance:r']
+  for (const identity of aces) args.push('/remove:g', `*${identity}`, '/remove:d', `*${identity}`)
+  for (const identity of allowed) args.push('/grant:r', `*${identity}:(OI)(CI)F`)
+  args.push('/Q')
+  await execFileText(execFileImpl, icacls, args)
+}
+
+function execFileText(execFileImpl, file, args) {
+  return new Promise((resolve, reject) => {
+    execFileImpl(file, args, { windowsHide: true, timeout: 15_000 }, (error, stdout, stderr) => {
+      if (error) {
+        const detail = String(stderr ?? '').trim() || error.message
+        reject(new Error(`${file} failed: ${detail}`))
+        return
+      }
+      resolve(String(stdout ?? ''))
+    })
+  })
 }
 
 async function createRunDirectory(root, prefix) {
@@ -83,12 +220,22 @@ export async function sweepRunDirectories(root, {
   const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith('tunnel-share-')) continue
+    // Sanitized metadata copies live in the same temp root when XDG_RUNTIME_DIR
+    // is unset and must never be swept as Tor run directories.
+    if (entry.name.startsWith('tunnel-share-clean-')) continue
     const directory = join(root, entry.name)
     const info = await statDirectory(directory).catch(() => null)
     if (!info?.isDirectory()) continue
     if (uid !== undefined && info.uid !== uid) continue
     if (now() - info.mtimeMs < staleMs) continue
-    const owner = Number(await readFile(join(directory, 'owner'), 'utf8').catch(() => ''))
+    let ownerText
+    try {
+      ownerText = await readFile(join(directory, 'owner'), 'utf8')
+    } catch (error) {
+      if (error.code !== 'ENOENT') continue
+      ownerText = ''
+    }
+    const owner = Number(ownerText)
     if (owner > 0 && isAlive(owner)) continue
     try {
       await remove(directory, { recursive: true, force: true })
@@ -125,11 +272,15 @@ async function open({ onProgress, ensure, launch, signal }) {
       socksPort: tor.socksPort,
       bridges: tor.bridges,
       closed: tor.closed,
-      fetch: (isolation) => createTorFetch({
+      ...(tor.controlPort && tor.controlCookieFile ? {
+        control: { host: '127.0.0.1', port: tor.controlPort, cookieFile: tor.controlCookieFile },
+      } : {}),
+      fetch: (isolation, options = {}) => createTorFetch({
         socketPath: tor.socketPath,
         socksHost: tor.socksHost,
         socksPort: tor.socksPort,
         isolation,
+        ...options,
       }),
       stop,
     }

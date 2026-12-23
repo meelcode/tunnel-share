@@ -107,21 +107,17 @@ jobs:
           gpgconf --kill all || true
           rm -rf "$GNUPGHOME"
 
+      - name: Render release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed "s/{{VERSION}}/$VERSION/g" .github/release-body.md > "$RUNNER_TEMP/release-body.md"
+          cat "$RUNNER_TEMP/release-body.md"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: Tunnel Share ${{ github.ref_name }}
-          body: |
-            **One file. One link. One download.**
-
-            Release packages are attached below:
-
-            - **Linux:** AppImage, `.deb` (Debian/Ubuntu) and `.rpm` (Fedora / dnf)
-            - **Windows 10/11 x64:** installer `.exe` and portable `.zip`
-            - `SHA256SUMS` for verifying downloads
-
-            Install the `.rpm` with `sudo dnf install ./Tunnel-Share-*.rpm`; it declares `tor` and `bubblewrap` as dependencies. AppImage and `.deb` need `tor` and `bubblewrap` from your distribution for sharing.
-            Windows artifacts are unsigned — SmartScreen may show a warning; see the README for install notes.
+          body_path: ${{ runner.temp }}/release-body.md
           files: |
             dist/*.AppImage
             dist/*.deb

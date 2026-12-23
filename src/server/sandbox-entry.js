@@ -4,6 +4,7 @@ import { connect, createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { socksConnect } from '../lib/socks.js'
+import { cloudflaredEnv } from './cloudflared-env.js'
 import { NOT_ISOLATED_EXIT_CODE } from './sandbox.js'
 import { waitForFlush } from './socket-queue.js'
 
@@ -66,7 +67,7 @@ const child = spawn(config.cloudflared, [
   '--credentials-file', config.credentialsFile,
   '--url', `http://127.0.0.1:${origin.address().port}`,
   'run', config.tunnelId,
-], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: windows })
+], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: windows, env: cloudflaredEnv() })
 
 child.once('error', (error) => {
   console.error(`cloudflared could not be started: ${error.message}`)

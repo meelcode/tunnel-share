@@ -56,14 +56,17 @@ Section "Install"
   WinShell::SetLnkAUMI "$SMPROGRAMS\${APP}\${APP}.lnk" "${APP_ID}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
 
-  ; Tor on Windows cannot open files below a non-ASCII profile path; keep torrc,
-  ; credentials and its data directory under ProgramData with user write access.
+  ; Tor on Windows cannot open files below a non-ASCII profile path; keep its
+  ; per-user config and data under ProgramData. The app creates a SID-locked
+  ; folder for the current user; the shared root only allows users to create
+  ; their own folder (no read/write access to other users' Tor state).
   ReadEnvStr $R0 "PROGRAMDATA"
   StrCmp $R0 "" 0 +2
     StrCpy $R0 "$WINDIR\..\ProgramData"
-  CreateDirectory "$R0\Tunnel Share\run"
-  CreateDirectory "$R0\Tunnel Share\tor-data"
-  nsExec::ExecToLog 'icacls "$R0\Tunnel Share" /grant *S-1-5-32-545:(OI)(CI)M /T /Q'
+  CreateDirectory "$R0\Tunnel Share"
+  RMDir /r "$R0\Tunnel Share\run"
+  RMDir /r "$R0\Tunnel Share\tor-data"
+  nsExec::ExecToLog 'icacls "$R0\Tunnel Share" /inheritance:r /remove:g *S-1-5-32-545 /remove:g *S-1-1-0 /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F /grant:r *S-1-5-32-545:(RX,AD) /Q'
 
   ; Outbound block for cloudflared.exe. Loopback traffic is still allowed by
   ; Windows Firewall, so cloudflared can only reach the bundled Tor proxy.

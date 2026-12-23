@@ -1,7 +1,8 @@
 const SHARE_STEPS = {
   tor: 'Connecting to Tor',
   tools: 'Getting ready',
-  encrypt: 'Encrypting the file',
+  pack: 'Packing archive',
+  encrypt: 'Encrypting',
   connect: 'Creating the link',
 }
 
@@ -28,6 +29,9 @@ export function trayStateForEvent(state, event) {
   if (event.type === 'received') return { status: 'File received', sharing: false, link: null }
   if (event.type === 'receive-cancelled') return { status: 'Cancelled', sharing: false, link: null }
   if (event.type === 'receive-error') return { status: 'Receive failed', sharing: false, link: null }
+  if (event.type === 'decrypted') return { status: 'File decrypted', sharing: false, link: null }
+  if (event.type === 'decrypt-cancelled') return { status: 'Cancelled', sharing: false, link: null }
+  if (event.type === 'decrypt-error') return { status: 'Decryption failed', sharing: false, link: null }
   if (event.type !== 'finished') return state
   if (event.outcome === 'delivered') return { status: 'Delivered', sharing: false, link: null }
   if (event.outcome === 'interrupted') return { status: 'Download interrupted', sharing: false, link: null }
