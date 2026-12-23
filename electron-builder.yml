@@ -64,8 +64,8 @@ linux:
     - deb
     - rpm
   category: Network;FileTransfer
-  synopsis: Send and receive local files through a temporary tunnel over Tor
-  description: Send and receive local files through a temporary Cloudflare tunnel over Tor.
+  synopsis: Send local files or folders through a temporary Cloudflare or Tor-only tunnel
+  description: Send and receive local files or folders through a temporary Cloudflare or Tor-only tunnel over Tor.
   maintainer: MeelCode <contact@meelcode.com>
   vendor: MeelCode
   executableName: tunnel-share-gui
@@ -74,7 +74,7 @@ linux:
   desktop:
     entry:
       Name: Tunnel Share
-      Comment: Send a file with a one-time link through Tor
+      Comment: Send files or a folder with a one-time link through Tor
       Categories: Network;FileTransfer;
       StartupWMClass: tunnel-share-gui
       Terminal: "false"

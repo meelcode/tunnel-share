@@ -40,5 +40,6 @@ export function normalizeConfig(value = {}) {
   if (Number.isInteger(value.ttlMinutes) && value.ttlMinutes >= 1 && value.ttlMinutes <= 60) config.ttlMinutes = value.ttlMinutes
   if (typeof value.downloadDirectory === 'string' && isAbsolute(value.downloadDirectory)) config.downloadDirectory = value.downloadDirectory
   if (typeof value.notifications === 'boolean') config.notifications = value.notifications
+  if (typeof value.checkForUpdates === 'boolean') config.checkForUpdates = value.checkForUpdates
   return config
 }

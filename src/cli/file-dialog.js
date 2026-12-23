@@ -2,12 +2,36 @@ import { spawn } from 'node:child_process'
 import { isWindows } from '../lib/platform.js'
 
 const DIALOGS = {
-  kdialog: (cwd) => ['--title', 'Select a file to share', '--getopenfilename', cwd],
-  zenity: (cwd) => ['--file-selection', '--title=Select a file to share', `--filename=${cwd}/`],
-  yad: (cwd) => ['--file-selection', '--title=Select a file to share', `--filename=${cwd}/`],
+  file: {
+    kdialog: (cwd) => ['--title', 'Select a file to share', '--getopenfilename', cwd],
+    zenity: (cwd) => ['--file-selection', '--title=Select a file to share', `--filename=${cwd}/`],
+    yad: (cwd) => ['--file-selection', '--title=Select a file to share', `--filename=${cwd}/`],
+  },
+  files: {
+    kdialog: (cwd) => ['--title', 'Select files to share', '--getopenfilename', cwd, '--multiple', '--separate-output'],
+    zenity: (cwd) => ['--file-selection', '--title=Select files to share', '--multiple', '--separator=\n', `--filename=${cwd}/`],
+    yad: (cwd) => ['--file-selection', '--title=Select files to share', '--multiple', '--separator=\n', `--filename=${cwd}/`],
+  },
+  folder: {
+    kdialog: (cwd) => ['--title', 'Select a folder to share', '--getexistingdirectory', cwd],
+    zenity: (cwd) => ['--file-selection', '--directory', '--title=Select a folder to share', `--filename=${cwd}/`],
+    yad: (cwd) => ['--file-selection', '--directory', '--title=Select a folder to share', `--filename=${cwd}/`],
+  },
 }
 
-export async function openFileDialog({
+export function openFileDialog(options = {}) {
+  return openDialog('file', options)
+}
+
+export function openFilesDialog(options = {}) {
+  return openDialog('files', options)
+}
+
+export function openFolderDialog(options = {}) {
+  return openDialog('folder', options)
+}
+
+async function openDialog(mode, {
   cwd = process.cwd(),
   env = process.env,
   launch = launchDialog,
@@ -15,16 +39,27 @@ export async function openFileDialog({
 } = {}) {
   if (isWindows(platform)) {
     const quoted = cwd.replaceAll("'", "''")
-    const script = [
-      'Add-Type -AssemblyName System.Windows.Forms',
-      `$dialog = New-Object System.Windows.Forms.OpenFileDialog`,
-      `$dialog.InitialDirectory = '${quoted}'`,
-      'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) } else { exit 1 }',
-    ].join('; ')
+    let script
+    if (mode === 'folder') {
+      script = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+        `$dialog.SelectedPath = '${quoted}'`,
+        'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) } else { exit 1 }',
+      ].join('; ')
+    } else {
+      script = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+        `$dialog.InitialDirectory = '${quoted}'`,
+        mode === 'files' ? '$dialog.Multiselect = $true' : '',
+        mode === 'files'
+          ? 'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write(($dialog.FileNames -join [Environment]::NewLine)) } else { exit 1 }'
+          : 'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) } else { exit 1 }',
+      ].filter(Boolean).join('; ')
+    }
     try {
-      const path = await launch('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], { windowsHide: true })
-      if (!path.trim()) throw new FileSelectionCancelledError()
-      return path.trim()
+      return parseDialogOutput(mode, await launch('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], { windowsHide: true }))
     } catch (error) {
       if (error.code === 'ENOENT') throw new Error('PowerShell is not available to open the file picker. Enter the file path instead.')
       throw error
@@ -37,9 +72,8 @@ export async function openFileDialog({
 
   for (const name of dialogOrder(env)) {
     try {
-      const path = await launch(name, DIALOGS[name](cwd))
-      if (!path.trim()) throw new FileSelectionCancelledError()
-      return path.trim()
+      const output = await launch(name, DIALOGS[mode][name](cwd))
+      return parseDialogOutput(mode, output)
     } catch (error) {
       if (error.code === 'ENOENT') continue
       throw error
@@ -47,6 +81,12 @@ export async function openFileDialog({
   }
 
   throw new Error('No supported file picker found. Install kdialog, zenity, or yad.')
+}
+
+function parseDialogOutput(mode, output) {
+  const lines = output.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+  if (!lines.length) throw new FileSelectionCancelledError()
+  return mode === 'files' ? lines : lines[0]
 }
 
 function dialogOrder(env) {

@@ -5,6 +5,9 @@ export const ICONS = {
   lock: svg('<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
   copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>'),
   check: svg('<path d="M3 8.5 6.5 12 13 4.5"/>'),
+  clock: svg('<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2V8l2 1.3"/>'),
   file: svg('<path d="M4 1.5h5l3.5 3.5v9.5H4z"/><path d="M9 1.5V5h3.5"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+  cancel: svg('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
+  stop: svg('<rect x="4" y="4" width="8" height="8" rx="1.5"/>'),
 }

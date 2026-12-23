@@ -1,6 +1,7 @@
 import input from '@inquirer/input'
+import passwordInput from '@inquirer/password'
 import { spawn, spawnSync } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { renderUnicodeCompact } from 'uqr'
@@ -10,6 +11,7 @@ import { decryptFile } from './decrypt.js'
 import { ensureCloudflared } from './ensure-cloudflared.js'
 import { ensurePicocrypt } from './ensure-picocrypt.js'
 import { prepareSharedFile } from './prepare-file.js'
+import { prepareShareArchive } from './prepare-selection.js'
 import { notify } from './notify.js'
 import { createProgress } from './progress.js'
 import { receiveFile } from './receive.js'
@@ -18,9 +20,12 @@ import { DEFAULT_TTL_MINUTES, startShareSession } from '../core/share-session.js
 import { stopTor, useTor } from '../core/tor-session.js'
 import { loadConfig } from '../lib/config.js'
 import { estimateTransfer } from '../lib/estimate.js'
-import { resolveFilePath, resolveSharedFile } from '../lib/file-path.js'
+import { resolveFilePath } from '../lib/file-path.js'
 import { formatBytes } from '../lib/format-bytes.js'
 import { isWindows } from '../lib/platform.js'
+import { describeCleaningFailed } from '../lib/metadata/report.js'
+import { inspectShareSelection } from '../lib/share-selection.js'
+import { normalizeTransport } from '../lib/transport.js'
 import { detectSandbox, requireSandbox, sandboxHint } from '../server/sandbox.js'
 
 const OPTIONS = {
@@ -29,7 +34,14 @@ const OPTIONS = {
   'encrypt': { type: 'boolean' },
   'no-encrypt': { type: 'boolean' },
   'delete-original': { type: 'boolean' },
+  'compress': { type: 'boolean' },
+  'no-paranoid': { type: 'boolean' },
+  'no-reed-solomon': { type: 'boolean' },
+  'deniability': { type: 'boolean' },
+  'fix-corrupted': { type: 'boolean' },
+  'keep-corrupted': { type: 'boolean' },
   'ttl': { type: 'string' },
+  'transport': { type: 'string' },
   'no-qr': { type: 'boolean' },
   'yes': { type: 'boolean', short: 'y' },
   'password-file': { type: 'string' },
@@ -39,37 +51,48 @@ const OPTIONS = {
 
 const HELP = `tunnel-share
 
-Send or receive a local file through a temporary tunnel over Tor. Tor carries the sender's and CLI receiver's traffic.
+Send or receive local files or folders through a temporary tunnel over Tor. Tor carries the sender's and CLI receiver's traffic.
+Several files or a folder are packed into one ZIP archive and shared as one link.
 
 Usage:
-  tunnel-share [file] [options]
-  tunnel-share send [file] [options]
+  tunnel-share [file or folder...] [options]
+  tunnel-share send [file or folder...] [options]
   tunnel-share receive [share-url] [--yes]
   tunnel-share decrypt <file.pcv>
-  tunnel-share gui [file]
+  tunnel-share gui [file or folder...]
   tunnel-share setup
   tunnel-share help | --help | --version
 
 Send options:
   --encrypt            Encrypt with Picocrypt without asking
-  --no-encrypt         Share the file as is without asking
-  --delete-original    Delete the original after encryption
+  --no-encrypt         Share the file or archive as is without asking
+  --delete-original    Delete the originals after encryption
+  --compress           Compress files inside the ZIP archive for several files or a folder
+  --no-paranoid        Disable Picocrypt Paranoid mode (on by default)
+  --no-reed-solomon    Disable Picocrypt Reed-Solomon (on by default)
+  --deniability        Add Picocrypt Deniability protection (requires encryption)
   --ttl <minutes>      Time to start the download, 1-60 (default 5)
+  --transport <mode>   Link transport: cloudflare (default) or tor (onion only)
   --no-qr              Do not print a QR code of the link
   --password-file      Read the Picocrypt password from a file
 
 Receive options:
   -y, --yes            Skip the download confirmation
   --password-file      Read the Picocrypt password from a file
+  --fix-corrupted      Attempt to repair a damaged Picocrypt volume
+  --keep-corrupted     Keep output even if the volume is corrupted
 
 Decrypt options:
   --password-file      Read the Picocrypt password from a file
+  --fix-corrupted      Attempt to repair a damaged Picocrypt volume
+  --keep-corrupted     Keep output even if the volume is corrupted
 
 Automation:
   --json               Print JSON events for send, or one JSON result for receive/decrypt
   --quiet              Suppress human output; print only the link or path
 
-Set TUNNEL_SHARE_BRIDGES to your own Tor bridge lines to use them instead of the built-in bridges.`
+Set TUNNEL_SHARE_BRIDGES to your own Tor bridge lines to use them instead of the built-in bridges.
+Set TUNNEL_SHARE_TMPDIR to a folder on a large disk to choose where ZIP archives are prepared.`
 
 export async function run(args) {
   const { values, positionals } = parseOptions(args)
@@ -102,6 +125,8 @@ export async function run(args) {
       if (password === undefined) assertInteractive()
       const saved = await decryptFile(resolveFilePath(rest[0]), {
         password,
+        fixCorrupted: Boolean(values['fix-corrupted']),
+        keepCorrupted: Boolean(values['keep-corrupted']),
         log: quiet || json ? () => {} : console.log,
       })
       printSaved(saved, quiet, json)
@@ -111,12 +136,15 @@ export async function run(args) {
       validateOptions('receive', values)
       if (rest.length > 1) throw new Error('Expected a single share URL.')
       const password = await readPassword(values['password-file'])
-      const ready = rest[0] && values.yes && password !== undefined
+      const ready = rest[0] && values.yes
       if (!ready) assertInteractive()
       const saved = await receiveFile(rest[0] ?? await input({ message: 'Share URL' }), {
         yes: values.yes,
         downloadDirectory: config.downloadDirectory ?? undefined,
         password,
+        interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+        fixCorrupted: Boolean(values['fix-corrupted']),
+        keepCorrupted: Boolean(values['keep-corrupted']),
         progress: !quiet && !json,
         log: quiet || json ? () => {} : console.log,
         tor: () => connectTor({ quiet: quiet || json }),
@@ -149,9 +177,9 @@ async function sendWithNotify(positionals, values, config, quiet, json) {
 
 function validateOptions(command, values) {
   const allowed = {
-    send: new Set(['encrypt', 'no-encrypt', 'delete-original', 'ttl', 'no-qr', 'password-file', 'quiet', 'json']),
-    receive: new Set(['yes', 'password-file', 'quiet', 'json']),
-    decrypt: new Set(['password-file', 'quiet', 'json']),
+    send: new Set(['encrypt', 'no-encrypt', 'delete-original', 'compress', 'no-paranoid', 'no-reed-solomon', 'deniability', 'ttl', 'transport', 'no-qr', 'password-file', 'quiet', 'json']),
+    receive: new Set(['yes', 'password-file', 'fix-corrupted', 'keep-corrupted', 'quiet', 'json']),
+    decrypt: new Set(['password-file', 'fix-corrupted', 'keep-corrupted', 'quiet', 'json']),
     gui: new Set(),
     setup: new Set(),
   }[command]
@@ -166,6 +194,18 @@ async function readPassword(value) {
   const content = await readFile(resolveFilePath(value), 'utf8')
   const password = content.split(/\r?\n/, 1)[0]
   if (!password) throw new Error('The password file is empty.')
+  return password
+}
+
+async function promptDeniabilityPassword() {
+  const password = await passwordInput({
+    message: 'Picocrypt password:',
+    validate: (value) => value.length > 0 || 'Enter a password.',
+  })
+  await passwordInput({
+    message: 'Repeat password:',
+    validate: (value) => value === password || 'The passwords do not match.',
+  })
   return password
 }
 
@@ -187,103 +227,152 @@ async function setup(rest) {
 }
 
 async function send(positionals, values, config, { password, quiet, json }) {
-  if (positionals.length > 1) throw new Error('Expected a single file path.')
   if (values.encrypt && values['no-encrypt']) throw new Error('Use either --encrypt or --no-encrypt.')
 
   const useEncryption = values.encrypt ? true : values['no-encrypt'] ? false : undefined
   const deleteOriginal = values['delete-original'] ?? (useEncryption === undefined ? undefined : false)
+  const transport = normalizeTransport(values.transport)
   const ttlMinutes = parseTtl(values.ttl, config.ttlMinutes)
   if (values['password-file'] && useEncryption !== true) throw new Error('--password-file requires --encrypt.')
   if (values['delete-original'] && useEncryption === false) throw new Error('--delete-original requires encryption.')
+  if (values['no-paranoid'] && useEncryption === false) throw new Error('--no-paranoid requires encryption.')
+  if (values['no-reed-solomon'] && useEncryption === false) throw new Error('--no-reed-solomon requires encryption.')
+  if (values.deniability && !values.encrypt) throw new Error('--deniability requires --encrypt.')
   const needsPrompt = !positionals[0] || useEncryption === undefined || (useEncryption === true && password === undefined)
   if (needsPrompt) assertInteractive()
+  if (values.deniability && password === undefined) password = await promptDeniabilityPassword()
 
   const silent = quiet || json
-  if (!silent) console.log('\n  Tunnel Share — local file, public link, all through Tor\n')
+  if (!silent) console.log('\n  Tunnel Share — local files, public link, all through Tor\n')
 
-  const selectedFilePath = await resolveSharedFile(positionals[0] ? resolveFilePath(positionals[0]) : await selectFile())
-  const selectedFile = await stat(selectedFilePath)
+  let inputs
+  if (positionals.length) {
+    inputs = positionals.map((path) => resolveFilePath(path))
+  } else {
+    const selected = await selectFile()
+    inputs = Array.isArray(selected) ? selected : [selected]
+  }
+  const selection = await inspectShareSelection(inputs)
+  if (values.deniability && selection.kind === 'file' && selection.path.toLowerCase().endsWith('.pcv')) {
+    throw new Error('--deniability cannot be applied to an already encrypted .pcv file.')
+  }
+  if (values.compress && selection.kind !== 'bundle') {
+    throw new Error('--compress requires multiple files or a folder.')
+  }
   if (!silent) {
-    const estimate = estimateTransfer(selectedFile.size)
+    if (selection.metadataKept) console.log(`Warning: ${selection.metadataKept.text}`)
+    if (selection.kind === 'bundle') console.log(`Archive: ${selection.name} · ${selection.selectionText}`)
+    const estimate = estimateTransfer(selection.size)
     console.log(`Estimate: ${estimate === 'under a minute' ? 'under a minute' : `${estimate} at ~1 MB/s`} through Tor`)
   }
-  const sandbox = requireSandbox()
+  const sandbox = transport === 'cloudflare' ? requireSandbox() : null
   const torReady = connectTor({ quiet: silent })
   torReady.catch(() => {})
-  const filePath = await prepareSharedFile(selectedFilePath, {
-    useEncryption,
-    deleteOriginal,
-    password,
-    log: silent ? () => {} : console.log,
-  })
-  const tor = await torReady
-  const cloudflared = await ensureCloudflared({ log: silent ? () => {} : console.log })
+  let preparedArchive
+  let filePath
+  let tor
+  let cloudflared
   let progress
-
-  if (!silent) console.log('\nCreating the Cloudflare Tunnel through Tor…')
-  const session = await exitOnSignal(startShareSession(filePath, {
-    tor,
-    cloudflared,
-    sandbox,
-    ttlMinutes,
-    onProgress: (bytes) => progress?.update(bytes),
-  }))
-  const onSignal = () => session.stop('signal')
-  const stopSignals = isWindows() ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM']
-  for (const signal of stopSignals) process.once(signal, onSignal)
-
   try {
-    if (json) {
-      console.log(JSON.stringify({
-        type: 'link',
-        link: session.link,
-        file: { name: session.file.name, size: session.file.size, sha256: session.file.sha256 },
-        expiresAt: session.expiresAt,
-      }))
-    } else if (quiet) {
-      console.log(session.link)
+    if (selection.kind === 'bundle') {
+      preparedArchive = await prepareShareArchive(selection, {
+        compress: Boolean(values.compress),
+        useEncryption,
+        deleteOriginal,
+        password,
+        paranoid: !values['no-paranoid'],
+        reedSolomon: !values['no-reed-solomon'],
+        deniability: Boolean(values.deniability),
+        log: silent ? () => {} : console.log,
+      })
+      filePath = preparedArchive.filePath
     } else {
-      if (session.metadata?.changed) console.log(`\nMetadata: removed (${session.metadata.format})`)
-      console.log(`\nFile:  ${session.file.name} (${formatBytes(session.file.size)})`)
-      if (session.file.sha256) console.log(`SHA-256: ${session.file.sha256}`)
-      console.log(`Link:  ${session.link}${await copyToClipboard(session.link) ? '  (copied)' : ''}`)
-      await notify({ title: 'Link ready', body: `${session.file.name} is ready to share.`, enabled: config.notifications })
-      if (!values['no-qr'] && process.stdout.isTTY) console.log(`\n${renderUnicodeCompact(session.link, { border: 1 })}`)
-      console.log(`\nLimit: one download · start within ${ttlMinutes} minute${ttlMinutes === 1 ? '' : 's'}`)
-      console.log('Press Ctrl+C to stop early.\n')
+      filePath = await prepareSharedFile(selection.path, {
+        useEncryption,
+        deleteOriginal,
+        password,
+        paranoid: !values['no-paranoid'],
+        reedSolomon: !values['no-reed-solomon'],
+        deniability: Boolean(values.deniability),
+        log: silent ? () => {} : console.log,
+      })
     }
+    tor = await torReady
+    cloudflared = transport === 'cloudflare'
+      ? await ensureCloudflared({ log: silent ? () => {} : console.log })
+      : null
 
+    if (!silent) console.log(transport === 'tor'
+      ? '\nPublishing a Tor-only onion link through Tor…'
+      : '\nCreating the Cloudflare Tunnel through Tor…')
+    const session = await exitOnSignal(startShareSession(filePath, {
+      tor,
+      cloudflared,
+      sandbox,
+      transport,
+      ttlMinutes,
+      onProgress: (bytes) => progress?.update(bytes),
+    }))
+    const onSignal = () => session.stop('signal')
+    const stopSignals = isWindows() ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM']
+    for (const signal of stopSignals) process.once(signal, onSignal)
     session.downloadStarted.then(() => {
       if (json) return console.log(JSON.stringify({ type: 'started' }))
       if (silent) return
       console.log('Download started.')
-      notify({ title: 'Download started', body: 'Someone started downloading the file.', enabled: config.notifications })
+      Promise.resolve(notify({ title: 'Download started', body: 'Someone started downloading the file.', enabled: config.notifications })).catch(() => {})
       progress = createProgress(session.file.size)
-    })
+    }).catch(() => {})
 
-    const result = await session.outcome
-    if (!silent) {
-      progress?.done()
-      console.log(`\n${describeOutcome(result)}`)
+    try {
+      if (json) {
+        console.log(JSON.stringify({
+          type: 'link',
+          link: session.link,
+          file: { name: session.file.name, size: session.file.size, sha256: session.file.sha256 },
+          expiresAt: session.expiresAt,
+          ...(selection.metadataKept ? { metadataKept: selection.metadataKept } : {}),
+        }))
+      } else if (quiet) {
+        console.log(session.link)
+      } else {
+        if (session.metadata?.changed) console.log(`\nMetadata: removed (${session.metadata.format})`)
+        if (session.metadata?.failed) console.log(`\nWarning: ${describeCleaningFailed([session.file.name])}`)
+        console.log(`\nFile:  ${session.file.name} (${formatBytes(session.file.size)})`)
+        if (session.file.sha256) console.log(`SHA-256: ${session.file.sha256}`)
+        console.log(`Link:  ${session.link}${await copyToClipboard(session.link) ? '  (copied)' : ''}`)
+        await notify({ title: 'Link ready', body: `${session.file.name} is ready to share.`, enabled: config.notifications })
+        if (!values['no-qr'] && process.stdout.isTTY) console.log(`\n${renderUnicodeCompact(session.link, { border: 1 })}`)
+        console.log(`\nLimit: one download · start within ${ttlMinutes} minute${ttlMinutes === 1 ? '' : 's'}`)
+        console.log('Press Ctrl+C to stop early.\n')
+      }
+
+      const result = await session.outcome
+      if (!silent) {
+        progress?.done()
+        console.log(`\n${describeOutcome(result)}`)
+      }
+      if (json) console.log(JSON.stringify({ type: 'result', ...result }))
+      if (result.type === 'downloaded' && !result.completed) process.exitCode = 1
+      if (result.type === 'signal') process.exitCode = 130
+      await session.closed
+      if (!silent && result.type === 'downloaded' && result.completed) {
+        console.log('Delivered. The tunnel is closed.')
+        await notify({ title: 'File delivered', body: 'The recipient downloaded the file.', enabled: config.notifications })
+      }
+      if (result.type === 'tor') throw new Error('The Tor connection closed unexpectedly.')
+      if (result.type === 'tunnel') throw new Error(`The tunnel closed unexpectedly (exit code ${result.code ?? 'unknown'}).`)
+    } finally {
+      for (const signal of stopSignals) process.off(signal, onSignal)
+      await session.stop()
     }
-    if (json) console.log(JSON.stringify({ type: 'result', ...result }))
-    if (result.type === 'downloaded' && !result.completed) process.exitCode = 1
-    if (result.type === 'signal') process.exitCode = 130
-    await session.closed
-    if (!silent && result.type === 'downloaded' && result.completed) {
-      console.log('Delivered. The tunnel is closed.')
-      await notify({ title: 'File delivered', body: 'The recipient downloaded the file.', enabled: config.notifications })
-    }
-    if (result.type === 'tor') throw new Error('The Tor connection closed unexpectedly.')
-    if (result.type === 'tunnel') throw new Error(`The tunnel closed unexpectedly (exit code ${result.code ?? 'unknown'}).`)
   } finally {
-    for (const signal of stopSignals) process.off(signal, onSignal)
-    await session.stop()
+    await preparedArchive?.cleanup()
   }
 }
 
 function connectTor({ quiet = false } = {}) {
-  let announced = false
+  let announced = null
   return useTor({
     onProgress: ({ percent, bridges }) => {
       if (announced === bridges) return
@@ -304,7 +393,6 @@ function describeOutcome(result) {
 }
 
 async function gui(rest) {
-  if (rest.length > 1) throw new Error('Expected at most one file path.')
   const electron = await import('electron').then((module) => module.default, () => null)
   if (!electron) throw new Error(isWindows() ? 'The desktop app is not installed. Reinstall Tunnel Share.' : 'The desktop app is not installed. Run ./install.sh again.')
 

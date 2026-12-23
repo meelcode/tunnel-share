@@ -7,7 +7,7 @@ import { stripMp3 } from './mp3.js'
 import { stripPng } from './png.js'
 import { stripWebp } from './webp.js'
 
-const MAX_SANITIZE_BYTES = 512 * 1024 * 1024
+export const MAX_SANITIZE_BYTES = 512 * 1024 * 1024
 
 const FORMATS = [
   {
@@ -37,11 +37,15 @@ const FORMATS = [
   },
 ]
 
+export function detectFormat(header) {
+  return FORMATS.find((format) => format.matches(header))?.name ?? null
+}
+
 export function sanitizeBuffer(buffer) {
   for (const format of FORMATS) {
     if (!format.matches(buffer)) continue
     const result = format.strip(buffer)
-    if (!result) return { buffer, changed: false, format: format.name, supported: true, removed: [] }
+    if (!result) return { buffer, changed: false, format: format.name, supported: true, removed: [], failed: true }
     return { buffer: result.buffer, changed: result.changed, format: format.name, supported: true, removed: result.removed }
   }
   return { buffer, changed: false, format: null, supported: false, removed: [] }
@@ -69,7 +73,7 @@ export async function sanitizeSharedFile(filePath, { directory } = {}) {
   }
 
   const result = sanitizeBuffer(await readFile(filePath))
-  if (!result.changed) return { ...unchanged(filePath), format: result.format }
+  if (!result.changed) return { ...unchanged(filePath), format: result.format, ...(result.failed ? { failed: true } : {}) }
 
   let tempDirectory = null
   let targetDirectory = directory

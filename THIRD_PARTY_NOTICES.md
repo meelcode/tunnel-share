@@ -13,13 +13,16 @@ Tunnel Share is MIT-licensed. It uses or downloads these components:
 | Go runtime (inside conpty-helper.exe) | BSD-3-Clause | Compiled into the Windows password helper |
 | undici | MIT | HTTP client |
 | uqr | MIT | QR code rendering |
-| @inquirer/input, @inquirer/select | MIT | CLI prompts |
+| hash-wasm | MIT | Argon2id key derivation for Picocrypt Deniability |
+| @noble/ciphers | MIT | XChaCha20 encryption for Picocrypt Deniability |
+| @inquirer/input, @inquirer/select, @inquirer/password | MIT | CLI prompts |
 
 Runtime npm bundles also include these transitive packages of the libraries
 above: `@inquirer/ansi`, `@inquirer/core`, `@inquirer/figures`,
 `@inquirer/type`, `cli-width`, `fast-string-truncated-width`,
 `fast-string-width`, `fast-wrap-ansi`, `mute-stream`, `signal-exit`,
-`undici-types`, and `@types/node`. Electron and Chromium license texts are
+`undici-types`, and `@types/node`. `hash-wasm` and `@noble/ciphers` have no additional
+runtime dependencies. Electron and Chromium license texts are
 included in the packaged binaries as `LICENSE.electron.txt` and
 `LICENSES.chromium.html`.
 

@@ -8,6 +8,7 @@ const MESSAGES = {
   tor: { title: 'Connection lost', body: () => 'The Tor connection closed.' },
   error: { title: 'Link not created', body: (event) => event.message },
   received: { title: 'File received', body: (event) => `${event.name} was saved.` },
+  decrypted: { title: 'File decrypted', body: (event) => `${event.name} was saved.` },
   'receive-error': { title: 'Receive failed', body: (event) => event.message },
 }
 
