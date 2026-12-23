@@ -1,27 +1,21 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/meelcode/tunnel-share/main/docs/release-banner-dark.png" alt="Tunnel Share {{VERSION}}: whole folders and Tor-only links" width="100%">
+  <img src="https://raw.githubusercontent.com/meelcode/tunnel-share/v{{VERSION}}/docs/release-banner-0.3.png" alt="Tunnel Share {{VERSION}}: several shares in one window" width="100%">
 </div>
 
-Tunnel Share {{VERSION}} sends whole folders, can skip Cloudflare entirely, and tells you when a file still carries metadata.
+Tunnel Share {{VERSION}} runs several transfers side by side, has a clearer window, and fixes password encryption on Linux systems where it failed.
 
 ## Highlights
 
-**Files and folders in one link.** Pick several files or a folder and they travel as one ZIP archive. Large archives are prepared on a disk with enough room, and you are told up front if there isn't any.
+**Tabs.** Send, receive and decrypt at the same time. Each tab has its own link and progress, and all of them share one Tor connection. Open one with **+** or `Ctrl+T`, close it with `Ctrl+W`.
 
-**Tor-only links.** Share through a temporary `.onion` address served from your own computer. Cloudflare is not involved, and the address disappears after the transfer. Cloudflare + Tor is still there for recipients with an ordinary browser.
+**Password encryption works on more Linux systems.** It used to need the `script` command, which some systems, including recent Fedora, don't install by default. Tunnel Share can now use `python3` instead, and if both are missing it names the package to install. The Fedora package installs what it needs.
 
-**A wrong password no longer costs you the file.** The one-time link is spent after a download, but the encrypted file stays on your computer. Tunnel Share now asks for the password again, and **Open an encrypted file** decrypts any `.pcv` file you already have.
-
-**Metadata warnings.** Location, camera and author data are removed from JPEG, PNG, WebP, GIF and MP3. For HEIC, PDF, Office documents and video, which can't be cleaned, you now see a warning before you share.
+**A clearer window.** Send, Receive and Decrypt are one click apart, the main action is always visible, and rarely used settings stay out of the way.
 
 ## Also new
 
-- **Picocrypt options:** Paranoid mode, Reed-Solomon, Deniability and Delete files when sending; repair and recovery when receiving.
-- **Compress files** for archives, with or without a password.
-- **Delete files** removes only what was packed. Symbolic links, and the folders holding them, stay.
-- **Live transfer details** on both sides, and a redacted diagnostics report you can save locally.
-- **Update notice** in the header and tray, checked through Tor. You can turn it off.
-- **Windows:** `cloudflared` now resolves names itself, so its DNS lookups fall under the firewall rule instead of going through the system DNS service.
+- **Sending the same file again** with a password saves the new encrypted copy under a free name, such as `report (1).pdf.pcv`. It used to stop with an error.
+- **Diagnostics** can be saved wherever you choose, and now include the app's own errors, crash details and output from Tor, `cloudflared` and Picocrypt. Passwords, share links, your user name and network addresses are left out; names of shared files are not.
 
 ## Download
 
@@ -37,6 +31,7 @@ All packages are for 64-bit x86. The command-line version is [installed from sou
 **Before you install**
 
 - The Windows builds are unsigned, so SmartScreen may warn: choose **More info**, then **Run anyway**. The portable ZIP does not add the firewall rule that Cloudflare sharing needs.
+- Password encryption needs about 1 GB of free memory. With less it still works, but can take a few minutes.
 - Linux needs `tor`. Cloudflare sharing also needs `bubblewrap`; receiving and Tor-only sharing work without it.
 
 To verify a download, run `sha256sum -c SHA256SUMS --ignore-missing`, or compare `Get-FileHash <file>` with `SHA256SUMS` on Windows.

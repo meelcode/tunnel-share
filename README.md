@@ -13,9 +13,9 @@ Your side goes through Tor, and there is no account.
 
 <br>
 
-<p><img src="docs/showcase-dark.png" alt="Four app screens: choosing a folder, sharing a link, sending, and retrying a password" width="100%"></p>
+<p><img src="docs/showcase-dark.png" alt="Four app screens: choosing a folder, sharing a link, sending with three tabs open, and retrying a password" width="100%"></p>
 
-A folder or several files become one ZIP archive. Keep the app open until the download finishes: an interrupted download uses up the link.
+A folder or several files become one ZIP archive. Open a new tab to run another transfer at the same time. Keep the app open until the download finishes: an interrupted download uses up the link.
 
 ## Install
 
